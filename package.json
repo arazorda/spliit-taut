@@ -7,9 +7,9 @@
   "scripts": {
     "fmt:check": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; \"$TAUTC\" fmt --check src",
     "fmt:write": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; \"$TAUTC\" fmt --write src",
-    "check": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-/tmp/taut-std-spliit}; \"$TAUTC\" --std-dir \"$STD\" check .",
-    "verify": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-/tmp/taut-std-spliit}; \"$TAUTC\" --std-dir \"$STD\" verify --ci src/Spliit/Deletion.tt && \"$TAUTC\" --std-dir \"$STD\" verify --ci src/Spliit/Recurrence.tt && \"$TAUTC\" --std-dir \"$STD\" verify --ci src/Spliit/Currency.tt && \"$TAUTC\" --std-dir \"$STD\" verify --ci src/Spliit/SharesMath.tt",
-    "build:js": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-/tmp/taut-std-spliit}; rm -rf dist && \"$TAUTC\" --std-dir \"$STD\" build --js --opt --out dist .",
+    "check": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; \"$TAUTC\" --std-dir \"$STD\" check .",
+    "verify": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; \"$TAUTC\" --std-dir \"$STD\" verify --ci .",
+    "build:js": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; rm -rf dist && \"$TAUTC\" --std-dir \"$STD\" build --js --opt --out dist .",
     "test:bun": "bun run test/CoreParity.test.ts",
     "test:node": "node test/CoreParity.test.ts",
     "test": "bun run test:bun && bun run test:node",

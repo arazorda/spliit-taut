@@ -38,21 +38,9 @@ const Rule = {
   YEARLY: "Yearly",
 } as const;
 
-// Temporary deep plain-object copy workaround for GAP-010 (taut_js egress
-// _NON_THENABLE_PROTO rejected by _in$... ingress prototype check).
-function plain<T>(v: T): T {
-  if (Array.isArray(v)) return v.map((x) => plain(x)) as unknown as T;
-  if (v !== null && typeof v === "object") {
-    const out: Record<string, unknown> = {};
-    for (const k of Object.keys(v)) out[k] = plain((v as any)[k]);
-    return out as T;
-  }
-  return v;
-}
-
 function ok<T>(res: any): T {
   assert.equal(res?.ok, true, `Expected { ok: true }, got: ${JSON.stringify(res)}`);
-  return plain(res.value) as T;
+  return res.value as T;
 }
 
 function failKind(res: any): string {
@@ -439,17 +427,17 @@ test("Recurrence.uses_anchor_day & next_recurring_date match upstream edge cases
 
   const jan31 = { year: 2025, month: 1, day: 31 };
   const feb28 = ok<any>(Recurrence.next_recurring_date(Rule.MONTHLY, jan31, Some(31)));
-  assert.deepEqual(feb28, { year: 2025, month: 2, day: 28 });
+  assert.deepEqual({ ...feb28 }, { year: 2025, month: 2, day: 28 });
   const mar31 = ok<any>(Recurrence.next_recurring_date(Rule.MONTHLY, feb28, Some(31)));
-  assert.deepEqual(mar31, { year: 2025, month: 3, day: 31 });
+  assert.deepEqual({ ...mar31 }, { year: 2025, month: 3, day: 31 });
 
   assert.deepEqual(
-    ok(Recurrence.next_recurring_date(Rule.MONTHLY, { year: 2024, month: 1, day: 31 }, Some(31))),
+    { ...ok<any>(Recurrence.next_recurring_date(Rule.MONTHLY, { year: 2024, month: 1, day: 31 }, Some(31))) },
     { year: 2024, month: 2, day: 29 },
   );
 
-  assert.deepEqual(ok(Recurrence.next_recurring_date(Rule.DAILY, jan31, None)), { year: 2025, month: 2, day: 1 });
-  assert.deepEqual(ok(Recurrence.next_recurring_date(Rule.WEEKLY, jan31, None)), { year: 2025, month: 2, day: 7 });
+  assert.deepEqual({ ...ok<any>(Recurrence.next_recurring_date(Rule.DAILY, jan31, None)) }, { year: 2025, month: 2, day: 1 });
+  assert.deepEqual({ ...ok<any>(Recurrence.next_recurring_date(Rule.WEEKLY, jan31, None)) }, { year: 2025, month: 2, day: 7 });
 
   let d: any = { year: 2024, month: 2, day: 29 };
   const seq: string[] = [];
@@ -460,7 +448,7 @@ test("Recurrence.uses_anchor_day & next_recurring_date match upstream edge cases
   assert.deepEqual(seq, ["2025-02-28", "2026-02-28", "2027-02-28", "2028-02-29"]);
 
   assert.deepEqual(
-    ok(Recurrence.next_recurring_date(Rule.MONTHLY, { year: 2025, month: 12, day: 31 }, Some(31))),
+    { ...ok<any>(Recurrence.next_recurring_date(Rule.MONTHLY, { year: 2025, month: 12, day: 31 }, Some(31))) },
     { year: 2026, month: 1, day: 31 },
   );
 
@@ -468,7 +456,7 @@ test("Recurrence.uses_anchor_day & next_recurring_date match upstream edge cases
   const nextInst = ok<any>(Recurrence.next_recurring_instant(Rule.MONTHLY, { epoch_ms: priorMs }, Some(31)));
   assert.equal(new Date(nextInst.epoch_ms).toISOString(), "2025-02-28T13:45:00.000Z");
 
-  assert.deepEqual(ok(Recurrence.next_recurring_date(Rule.NONE, jan31, None)), jan31);
+  assert.deepEqual({ ...ok<any>(Recurrence.next_recurring_date(Rule.NONE, jan31, None)) }, jan31);
 });
 
 // ---------------------------------------------------------------------------
@@ -569,6 +557,21 @@ test("Hostile JS inputs (invalid CalendarDate, NaN, -0, unbalanced BalanceEntry,
   // -0 canonicalized to +0
   const zeroSplit = ok<number[]>(Shares.distribute_amount(-0, 3));
   assert.ok(zeroSplit.every((x) => Object.is(x, 0)));
+
+  // GAP-010 regression: frozen Taut-egressed structs/ADTs round-trip directly
+  // without plain-object copying across both same-module and cross-module facades.
+  const rawBal = Balances.get_balances([
+    makeExp("rt-1", "alice", 300, [
+      { participant_id: "alice", shares: 1 },
+      { participant_id: "bob", shares: 1 },
+    ]),
+  ]);
+  assert.equal(rawBal.ok, true);
+  assert.equal(Object.isFrozen(rawBal.value[0]), true);
+  assert.equal(ok(Balances.sum_balance_totals(rawBal.value)), 0);
+  const rawReimb = Balances.get_suggested_reimbursements(rawBal.value);
+  assert.equal(rawReimb.ok, true);
+  assert.equal(ok(Balances.sum_balance_totals(ok(Balances.get_public_balances(rawReimb.value)))), 0);
 });
 
 const rt = typeof (globalThis as any).Bun !== "undefined" ? `Bun ${(globalThis as any).Bun.version}` : `Node ${process.version}`;

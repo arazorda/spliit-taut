@@ -17,88 +17,24 @@ realm shared
 
 import Core.Array
 import Core.Int
+import Core.Text
+import Core.WrapInt32
 
 -- ---------------------------------------------------------------------------
--- Exact FNV-1a 32-bit UTF-16 Hash over Unicode Scalars (Pure L3 Int53)
+-- Exact FNV-1a 32-bit UTF-16 Hash using Core.WrapInt32 & Core.Text.scalars
 -- ---------------------------------------------------------------------------
-pub struct Hash32 {
-  val: Int,
-}
-  invariant 0 <= self.val && self.val <= 4_294_967_295
-
-fn xor_u4(
-  a: Int,
-  b: Int,
-) -> Int
-  uses {}
-  requires 0 <= a && a <= 15
-  requires 0 <= b && b <= 15
-  ensures match outcome {
-    Ok(r) => 0 <= r && r <= 15,
-    Fail(_) => false,
-  }
-= {
-  let b0 = if a % 2 == b % 2 {
-    0
-  } else {
-    1
-  }
-  let b1 = if (a / 2) % 2 == (b / 2) % 2 {
-    0
-  } else {
-    2
-  }
-  let b2 = if (a / 4) % 2 == (b / 4) % 2 {
-    0
-  } else {
-    4
-  }
-  let b3 = if (a / 8) % 2 == (b / 8) % 2 {
-    0
-  } else {
-    8
-  }
-  b0 + b1 + b2 + b3
-}
-
-fn xor_u16(
-  a: Int,
-  b: Int,
-) -> Int
-  uses {}
-  requires 0 <= a && a <= 65_535
-  requires 0 <= b && b <= 65_535
-  ensures match outcome {
-    Ok(r) => 0 <= r && r <= 65_535,
-    Fail(_) => false,
-  }
-= {
-  let n0 = xor_u4(a: a % 16, b: b % 16)
-  let n1 = xor_u4(a: (a / 16) % 16, b: (b / 16) % 16)
-  let n2 = xor_u4(a: (a / 256) % 16, b: (b / 256) % 16)
-  let n3 = xor_u4(a: a / 4_096, b: b / 4_096)
-  n0 + n1 * 16 + n2 * 256 + n3 * 4_096
-}
-
 fn fnv1a_step(
-  h: Hash32,
+  h: WrapInt32,
   code_unit: Int,
-) -> Hash32
+) -> WrapInt32
   uses {}
   requires 0 <= code_unit && code_unit <= 65_535
-= {
-  let h_hi = h.val / 65_536
-  let h_lo = h.val - h_hi * 65_536
-  let x_lo = xor_u16(a: h_lo, b: code_unit)
-  let hi_mul = (h_hi * 16_777_619) % 65_536
-  let lo_mul = x_lo * 16_777_619
-  Hash32 { val: (hi_mul * 65_536 + lo_mul) % 4_294_967_296 }
-}
+= WrapInt32.xor(h, WrapInt32.from_int(code_unit)) * WrapInt32.from_int(16_777_619)
 
 fn fnv1a_scalar(
-  h: Hash32,
+  h: WrapInt32,
   cp: Int,
-) -> Hash32
+) -> WrapInt32
   uses {}
 = if cp >= 0 && cp <= 65_535 {
   fnv1a_step(h: h, code_unit: cp)
@@ -124,10 +60,27 @@ pub export fn hash_fnv1a_32_scalars(
     Fail(_) => false,
   }
 = {
-  -- FNV-1a 32-bit offset basis 0x811c9dc5 = 2_166_136_261
-  let res = Array.fold(cps, init: Hash32 { val: 2_166_136_261 }, step: fn(acc, cp) => fnv1a_scalar(h: acc, cp: cp))
-  res.val
+  -- FNV-1a 32-bit offset basis 0x811c9dc5 = -2_128_831_035 (signed 32-bit)
+  let init_h = WrapInt32.from_int(2_166_136_261)
+  let res = Array.fold(cps, init: init_h, step: fn(acc, cp) => fnv1a_scalar(h: acc, cp: cp))
+  let signed_h = WrapInt32.to_int(res)
+  if signed_h < 0 {
+    signed_h + 4_294_967_296
+  } else {
+    signed_h
+  }
 }
+
+-- Pure L3 FNV-1a 32-bit UTF-16 hash directly over `Text` (exercises GAP-003 & GAP-006).
+pub export fn hash_fnv1a_32(
+  value: Text,
+) -> Int
+  uses {}
+  ensures match outcome {
+    Ok(h) => 0 <= h && h <= 4_294_967_295,
+    Fail(_) => false,
+  }
+= hash_fnv1a_32_scalars(cps: Text.scalars(value))
 
 -- ---------------------------------------------------------------------------
 -- Overflow-Free Exact 2-Step `(floor(a * b / d), (a * b) % d)` for Int53
@@ -991,13 +944,66 @@ fn apportion_residue(
   rem_res.out
 }
 
+pub proof fn lemma_elem_signed_bounded(
+  xs: Array(Int),
+  idx: Int,
+) -> ()
+  requires Array.len(xs) <= 100
+  requires 0 <= idx && idx < Array.len(xs)
+  requires Array.sum_by(
+    xs,
+    fn(x) => if -11_000_000_000_000 <= x && x <= 11_000_000_000_000 {
+      0
+    } else {
+      1
+    },
+  ) == 0
+  ensures -11_000_000_000_000 <= Array.get(xs, idx) && Array.get(xs, idx) <= 11_000_000_000_000
+= {
+  let v = Array.get(xs, idx)
+  let _b = Array.fold(
+    xs,
+    init: 0,
+    invariant (i, acc) => 0 <= acc && acc <= i && acc == Array.prefix_sum_by(
+      xs,
+      i,
+      fn(x) => if -11_000_000_000_000 <= x && x <= 11_000_000_000_000 {
+        0
+      } else {
+        1
+      },
+    ) && (if i <= idx {
+      true
+    } else {
+      (if -11_000_000_000_000 <= v && v <= 11_000_000_000_000 {
+        0
+      } else {
+        1
+      }) <= acc
+    }),
+    step: fn(acc, x) => acc + (if -11_000_000_000_000 <= x && x <= 11_000_000_000_000 {
+      0
+    } else {
+      1
+    }),
+  )
+  ()
+}
+
 pub fn apportion_zeros(
   weights: Array(Int),
 ) -> Array(Int)
   uses {}
   requires Array.len(weights) <= 100
   ensures match outcome {
-    Ok(out) => Array.len(out) == Array.len(weights) && Array.sum_by(out, fn(x) => x) == 0,
+    Ok(out) => Array.len(out) == Array.len(weights) && Array.sum_by(out, fn(x) => x) == 0 && Array.sum_by(
+      out,
+      fn(x) => if -11_000_000_000_000 <= x && x <= 11_000_000_000_000 {
+        0
+      } else {
+        1
+      },
+    ) == 0,
     Fail(_) => false,
   }
 = {
@@ -1038,7 +1044,14 @@ pub fn apportion_positive_weights(
   )
   requires 0 <= offset && offset < Array.len(weights)
   ensures match outcome {
-    Ok(out) => Array.len(out) == Array.len(weights) && Array.sum_by(out, fn(x) => x) == amount,
+    Ok(out) => Array.len(out) == Array.len(weights) && Array.sum_by(out, fn(x) => x) == amount && Array.sum_by(
+      out,
+      fn(x) => if -11_000_000_000_000 <= x && x <= 11_000_000_000_000 {
+        0
+      } else {
+        1
+      },
+    ) == 0,
     Fail(_) => false,
   }
 = {
@@ -1094,6 +1107,47 @@ pub fn apportion_positive_weights(
   lifted.out
 }
 
+-- Unified L3 apportionment dispatching zero-weight and positive-weight branches (exercises GAP-007).
+pub fn apportion_weights(
+  amount: Int,
+  weights: Array(Int),
+  offset: Int,
+) -> Array(Int)
+  uses {}
+  requires -1_000_000_000 <= amount && amount <= 1_000_000_000
+  requires 1 <= Array.len(weights) && Array.len(weights) <= 100
+  requires 0 <= offset && offset < Array.len(weights)
+  ensures match outcome {
+    Ok(out) => Array.len(out) == Array.len(weights) && Array.sum_by(
+      out,
+      fn(x) => if -11_000_000_000_000 <= x && x <= 11_000_000_000_000 {
+        0
+      } else {
+        1
+      },
+    ) == 0 && (if Array.sum_by(
+      weights,
+      fn(w) => if 0 <= w && w <= 1_000_000_000 {
+        w
+      } else {
+        0
+      },
+    ) == 0 {
+      Array.sum_by(out, fn(x) => x) == 0
+    } else {
+      Array.sum_by(out, fn(x) => x) == amount
+    }),
+    Fail(_) => false,
+  }
+= {
+  let w_sum = sum_weights(weights: weights)
+  if w_sum == 0 {
+    apportion_zeros(weights: weights)
+  } else {
+    apportion_positive_weights(amount: amount, weights: weights, offset: offset)
+  }
+}
+
 -- Witness-carrying signed even-split accumulator (matches `distributeAmount(amount, count)`).
 pub struct SignedEvenAcc {
   items: Array(Int),
@@ -1110,6 +1164,10 @@ fn distribute_loop(
   acc: SignedEvenAcc,
 ) -> SignedEvenAcc
   uses {}
+  ensures match outcome {
+    Ok(final_acc) => final_acc.count == acc.target && final_acc.target == acc.target && final_acc.allocated_sum == acc.amount && Array.len(final_acc.items) == acc.target,
+    Fail(_) => false,
+  }
   decreases acc.target - acc.count
 = if acc.count >= acc.target {
   acc
@@ -1142,5 +1200,6 @@ pub export fn distribute_amount(
   let rem = amount - base * count
   let empty: Array(Int) = []
   let init = SignedEvenAcc { items: empty, count: 0, target: count, amount: amount, base: base, rem: rem, allocated_sum: 0 }
-  distribute_loop(acc: init).items
+  let final_acc = distribute_loop(acc: init)
+  final_acc.items
 }

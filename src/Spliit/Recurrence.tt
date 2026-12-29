@@ -28,7 +28,9 @@ pub struct CalendarDate {
   month: Int,
   day: Int,
 }
-  invariant self.year >= 1970 && self.year <= 9998 && self.month >= 1 && self.month <= 12 && self.day >= 1 && self.day <= Core.Time.days_in_month(year: self.year, month: self.month)
+  invariant self.year >= 1970 && self.year <= 9998
+  invariant self.month >= 1 && self.month <= 12
+  invariant self.day >= 1 && self.day <= Core.Time.days_in_month(year: self.year, month: self.month)
 
 -- Strict chronological comparison on `CalendarDate`.
 @complete
@@ -197,6 +199,43 @@ pub export fn next_recurring_date(
   },
 }
 
+fn advance_calendar_instant(
+  rule: RecurrenceRule,
+  prior: Core.Time.Instant,
+  anchor_day: Option(Int),
+) -> Core.Time.Instant
+  uses {}
+  requires rule == Monthly || rule == Yearly
+  requires prior.epoch_ms >= 0 && prior.epoch_ms <= 250_000_000_000_000
+  ensures match outcome {
+    Ok(next) => next.epoch_ms >= 0,
+    Fail(_) => false,
+  }
+= {
+  let parts = Core.Time.to_utc_parts(inst: prior)
+  if parts.year < 1970 || parts.year > 9990 {
+    prior
+  } else {
+    let max_prior_d = Core.Time.days_in_month(year: parts.year, month: parts.month)
+    let safe_day = if parts.day > max_prior_d {
+      max_prior_d
+    } else {
+      parts.day
+    }
+    let cur = CalendarDate { year: parts.year, month: parts.month, day: safe_day }
+    let nxt = next_recurring_date(rule: rule, prior: cur, anchor_day: anchor_day)
+    use_lemma(Core.Time.lemma_days_from_civil_monotone(y1: cur.year, m1: cur.month, d1: cur.day, y2: nxt.year, m2: nxt.month, d2: nxt.day))
+    let days = Core.Time.days_from_civil(year: nxt.year, month: nxt.month, day: nxt.day)
+    let tod_ms = parts.hour * 3_600_000 + parts.minute * 60_000 + parts.second * 1_000 + parts.millisecond
+    let next_ms = days * 86_400_000 + tod_ms
+    if next_ms >= 0 && next_ms <= 253_402_300_799_999 {
+      Core.Time.instant_from_ms(epoch_ms: next_ms)
+    } else {
+      prior
+    }
+  }
+}
+
 -- Advances a UTC `Core.Time.Instant` while preserving the exact UTC time-of-day.
 pub export fn next_recurring_instant(
   rule: RecurrenceRule,
@@ -219,50 +258,6 @@ pub export fn next_recurring_instant(
   NoneRule => prior,
   Daily => Core.Time.instant_from_ms(epoch_ms: prior.epoch_ms + 86_400_000),
   Weekly => Core.Time.instant_from_ms(epoch_ms: prior.epoch_ms + 604_800_000),
-  Monthly => {
-    let parts = Core.Time.to_utc_parts(inst: prior)
-    if parts.year < 1970 || parts.year > 9990 {
-      prior
-    } else {
-      let max_prior_d = Core.Time.days_in_month(year: parts.year, month: parts.month)
-      let safe_day = if parts.day > max_prior_d {
-        max_prior_d
-      } else {
-        parts.day
-      }
-      let cur = CalendarDate { year: parts.year, month: parts.month, day: safe_day }
-      let nxt = next_recurring_date(rule: Monthly, prior: cur, anchor_day: anchor_day)
-      let days = Core.Time.days_from_civil(year: nxt.year, month: nxt.month, day: nxt.day)
-      let tod_ms = parts.hour * 3_600_000 + parts.minute * 60_000 + parts.second * 1_000 + parts.millisecond
-      let next_ms = days * 86_400_000 + tod_ms
-      if next_ms >= 0 && next_ms <= 253_402_300_799_999 {
-        Core.Time.instant_from_ms(epoch_ms: next_ms)
-      } else {
-        prior
-      }
-    }
-  },
-  Yearly => {
-    let parts = Core.Time.to_utc_parts(inst: prior)
-    if parts.year < 1970 || parts.year > 9990 {
-      prior
-    } else {
-      let max_prior_d = Core.Time.days_in_month(year: parts.year, month: parts.month)
-      let safe_day = if parts.day > max_prior_d {
-        max_prior_d
-      } else {
-        parts.day
-      }
-      let cur = CalendarDate { year: parts.year, month: parts.month, day: safe_day }
-      let nxt = next_recurring_date(rule: Yearly, prior: cur, anchor_day: anchor_day)
-      let days = Core.Time.days_from_civil(year: nxt.year, month: nxt.month, day: nxt.day)
-      let tod_ms = parts.hour * 3_600_000 + parts.minute * 60_000 + parts.second * 1_000 + parts.millisecond
-      let next_ms = days * 86_400_000 + tod_ms
-      if next_ms >= 0 && next_ms <= 253_402_300_799_999 {
-        Core.Time.instant_from_ms(epoch_ms: next_ms)
-      } else {
-        prior
-      }
-    }
-  },
+  Monthly => advance_calendar_instant(rule: Monthly, prior: prior, anchor_day: anchor_day),
+  Yearly => advance_calendar_instant(rule: Yearly, prior: prior, anchor_day: anchor_day),
 }

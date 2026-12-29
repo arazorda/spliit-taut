@@ -1,6 +1,7 @@
 -- Spliit in Taut — Spliit.Shares (Milestone 1)
 -- Audited L1, realm shared DTO facade over the 100% bare Z3-proved `Spliit.SharesMath`
--- mathematical kernel (see PORTING_GAPS.md GAP-004, GAP-007, GAP-008).
+-- kernel. Ready for full L3 promotion once GAP-011 (same-module recursive summary) and
+-- GAP-012 (`Text.compare_utf16` SMT model) land (see PORTING_GAPS.md).
 module Spliit.Shares
 level L1
 realm shared
@@ -21,19 +22,25 @@ pub struct ShareEntry {
   participant_id: Text,
   shares: Int,
 }
-  invariant !Text.is_empty(self.participant_id) && 0 <= self.shares && self.shares <= 1_000_000_000
+  invariant !Text.is_empty(self.participant_id)
+  invariant 0 <= self.shares && self.shares <= 1_000_000_000
 
 pub struct AllocatedShare {
   participant_id: Text,
   amount: Int,
 }
-  invariant !Text.is_empty(self.participant_id) && -100_000_000_000 <= self.amount && self.amount <= 100_000_000_000
+  invariant !Text.is_empty(self.participant_id)
+  invariant -11_000_000_000_000 <= self.amount && self.amount <= 11_000_000_000_000
 
 pub export fn hash_fnv1a_32(
   value: Text,
 ) -> Int
   uses {}
-= Spliit.SharesMath.hash_fnv1a_32_scalars(cps: Text.scalars(value))
+  ensures match outcome {
+    Ok(h) => 0 <= h && h <= 4_294_967_295,
+    Fail(_) => false,
+  }
+= Spliit.SharesMath.hash_fnv1a_32(value: value)
 
 pub export fn distribute_amount(
   amount: Int,
@@ -50,6 +57,13 @@ fn insert_entry_sorted(
   val: ShareEntry,
 ) -> Array(ShareEntry)
   uses {}
+  requires 1 <= Array.len(arr) && Array.len(arr) <= 100
+  requires 0 <= pos && pos < Array.len(arr)
+  ensures match outcome {
+    Ok(out) => Array.len(out) == Array.len(arr),
+    Fail(_) => false,
+  }
+  decreases pos
 = if pos <= 0 {
   Array.set(arr, 0, value: val)
 } else {
@@ -67,6 +81,13 @@ fn sort_entries_loop(
   idx: Int,
 ) -> Array(ShareEntry)
   uses {}
+  requires 1 <= Array.len(arr) && Array.len(arr) <= 100
+  requires 0 <= idx && idx <= Array.len(arr)
+  ensures match outcome {
+    Ok(out) => Array.len(out) == Array.len(arr),
+    Fail(_) => false,
+  }
+  decreases Array.len(arr) - idx
 = if idx >= Array.len(arr) {
   arr
 } else {
@@ -80,11 +101,17 @@ fn extract_weights(
   entries: Array(ShareEntry),
 ) -> Array(Int)
   uses {}
+  requires Array.len(entries) <= 100
+  ensures match outcome {
+    Ok(out) => Array.len(out) == Array.len(entries),
+    Fail(_) => false,
+  }
 = {
   let empty: Array(Int) = []
   Array.fold(
     entries,
     init: empty,
+    invariant (i, acc) => Array.len(acc) == i,
     step: fn(acc, entry) => {
       let w = match split_mode {
         Evenly => 1,
@@ -104,6 +131,23 @@ fn zip_allocated_loop(
   acc: Array(AllocatedShare),
 ) -> Array(AllocatedShare)
   uses {}
+  requires 1 <= Array.len(entries) && Array.len(entries) <= 100
+  requires Array.len(amounts) == Array.len(entries)
+  requires Array.sum_by(
+    amounts,
+    fn(x) => if -11_000_000_000_000 <= x && x <= 11_000_000_000_000 {
+      0
+    } else {
+      1
+    },
+  ) == 0
+  requires 0 <= idx && idx <= Array.len(entries)
+  requires Array.len(acc) == idx
+  ensures match outcome {
+    Ok(out) => Array.len(out) == Array.len(entries),
+    Fail(_) => false,
+  }
+  decreases Array.len(entries) - idx
 = if idx >= Array.len(entries) {
   acc
 } else {
@@ -123,6 +167,10 @@ pub export fn get_expense_shares(
   uses {}
   requires -1_000_000_000 <= amount && amount <= 1_000_000_000
   requires Array.len(paid_for) <= 100
+  ensures match outcome {
+    Ok(out) => Array.len(out) == Array.len(paid_for),
+    Fail(_) => false,
+  }
 = {
   let n = Array.len(paid_for)
   if n == 0 {
@@ -135,15 +183,10 @@ pub export fn get_expense_shares(
       Some(id) => if Text.is_empty(id) {
         0
       } else {
-        Spliit.SharesMath.hash_fnv1a_32_scalars(cps: Text.scalars(id)) % n
+        Spliit.SharesMath.hash_fnv1a_32(value: id) % n
       },
     }
-    let w_sum = Spliit.SharesMath.sum_weights(weights: weights)
-    let amounts = if w_sum == 0 {
-      Spliit.SharesMath.apportion_zeros(weights: weights)
-    } else {
-      Spliit.SharesMath.apportion_positive_weights(amount: amount, weights: weights, offset: offset)
-    }
+    let amounts = Spliit.SharesMath.apportion_weights(amount: amount, weights: weights, offset: offset)
     zip_allocated_loop(entries: sorted, amounts: amounts, idx: 0, acc: [])
   }
 }
