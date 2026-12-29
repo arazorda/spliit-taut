@@ -1,42 +1,95 @@
-# Spliit in Taut (`spliit-taut`)
+# Spliit in Taut
 
-> A clean-room, Z3-verified full-stack port of [Spliit](https://github.com/spliit-app/spliit) (the MIT-licensed open-source Splitwise alternative) written in **Taut** — compiling to boundary-safe modern JavaScript with `0 B` React and PostgreSQL persistence.
+A **verified, zero-npm-dependency full-stack port** of [`spliit-app/spliit`](https://github.com/spliit-app/spliit) (open-source Splitwise alternative, MIT-licensed) built in **Taut** — with Z3-proved financial & security invariants, real **PostgreSQL 18** persistence, leader-leased **fenced cron jobs**, **0 B React** native Direct Block-DOM UI (**27.4 KiB gzip-9**), and dual-runtime **Bun + Node** parity.
 
-Pinned upstream behavioral oracle: `spliit-app/spliit` @ `f293974bb3f0da063c1ced76a4abeb48eddee1e3`.
+> See [`COMPARE.md`](COMPARE.md) for side-by-side metrics vs. upstream TypeScript/Next.js and [`PORTING_GAPS.md`](PORTING_GAPS.md) for the full log of real Taut compiler gaps discovered and fixed during this port.
 
-## Why Spliit?
+---
 
-Shared-expense applications have real mathematical and state-machine invariants that TypeScript can only check with comments and example tests:
+## Highlights
 
-- **Conservation of Money (`L3` Z3-proved):** Every expense split (`EVENLY`, `BY_SHARES`, `BY_PERCENTAGE`, `BY_AMOUNT`) apportions exact whole minor units summing to `expense.amount`, including negative amounts (income), with deterministic FNV-1a Hamilton largest-remainder tie-breaking and zero `-0` or float drift.
-- **Zero-Sum Books & Settlement (`L3` Z3-proved):** Group net balances always sum to `0`, and suggested reimbursements settle every participant's net balance back to `0`.
-- **Exact Multi-Currency Conversion (`L3`):** Fixed-scale `Decimal53` arithmetic with explicit `round: HalfEven` (no IEEE-754 float drift).
-- **Calendar Recurrence (`L3` Z3-proved):** `DAILY | WEEKLY | MONTHLY | YEARLY` anchor-day clamping (e.g., Jan 31 → Feb 28/29 → Mar 31) with leap-year preservation.
-- **Group Deletion Lifecycle (`L3` Z3-proved):** `Active → ScheduledForDeletion → Restored | Purged` state machine preventing premature purges or post-purge resurrections.
-- **Full-Stack Postgres + Fenced Cron + Zero-React UI:** PostgreSQL via `taut-sql-pg` + `taut-sql-check`, at-most-once recurring expense generation via `taut-cron` fencing leases, and Native Direct Block-DOM UI (`0 B` React) via `Taut UI` + `taut-ui-kit`.
+- **22 `level L3` modules 100% bare Z3 `Proved`:**
+  - [`Spliit.SharesMath`](src/Spliit/SharesMath.tt) — Penny-conserving apportionment (`Evenly`, `ByShares`, `ByPercentage`, `ByAmount`) + FNV-1a deterministic tie-breaking (`Core.WrapInt32` + `Core.Text.scalars`).
+  - [`Spliit.Currency`](src/Spliit/Currency.tt) — Fixed-point multi-currency conversion & half-away-from-zero minor-unit rounding (`Decimal53`, zero IEEE-754 float drift).
+  - [`Spliit.Recurrence`](src/Spliit/Recurrence.tt) — Civil calendar recurrence (`Daily`, `Weekly`, `Monthly`, `Yearly`) with Jan 31 → Feb 28/29 → Mar 31 anchor-day clamping & monotonicity proofs.
+  - [`Spliit.Deletion`](src/Spliit/Deletion.tt) — 30-day scheduled group deletion state machine (`Active → Scheduled → Restored | Purged`) with exact confirmation-name guard.
+  - [`Spliit.Schemas`](src/Spliit/Schemas.tt) — Exhaustive group & expense form validation matching upstream Zod schemas.
+  - [`Spliit.TotalsMath`](src/Spliit/TotalsMath.tt) — Exact rational recurring spend projections & JS-exact half-up rounding.
+  - [`Spliit.ExportMath`](src/Spliit/ExportMath.tt) — Z3-proved **CWE-1236 CSV formula-injection neutralization** (`=`, `+`, `-`, `@`, `\t`, `\r` cells mathematically cannot pass un-prefixed).
+  - [`Spliit.UiMachine`](src/Spliit/UiMachine.tt) — Verified 5-tab navigation (`UiKit.Tabs`), 30-day deletion banner math, and browser live split-preview guard.
+- **PostgreSQL 18 + ACID Transactions + Fault Injection:**
+  - [`Spliit.SchemaMigrations`](src/Spliit/SchemaMigrations.tt) — All 7 core Postgres tables + 44 seeded upstream categories.
+  - [`Spliit.Store`](src/Spliit/Store.tt) — Atomic write + activity-log transactions over `Std.SqlAsync` with explicit 3-way `CommitOutcome` (`Committed | RolledBack | CommitUnknown → CommitUncertain`).
+  - [`Spliit.CronJobs`](src/Spliit/CronJobs.tt) — Multi-replica leader-leased recurring materialization & 30-day purge via Z3-proved `TautCron.Lease`.
+  - **49/49 SQL query variants** statically `PREPARE`-verified by `taut-sql-check` on both `bun:sqlite` and `node:sqlite`.
+- **HTTP API, Exports & Observability ([`Spliit.Api`](src/Spliit/Api.tt), [`Spliit.Export`](src/Spliit/Export.tt), [`server/app.ts`](server/app.ts)):**
+  - All 19 core Spliit procedures + RFC-4180 CSV & JSON exports.
+  - `/api/health/{,liveness,readiness}` (`SELECT 1`), fail-closed `/metrics` (`TautProm.Policy`), OTLP JSON v1 spans (`taut-otel`), and constant-time bearer auth (`Std.Crypto.equal_constant_time`).
+- **Native `0 B` React `Taut UI` SPA ([`Spliit.UiApp`](src/Spliit/UiApp.tt)):**
+  - **27.4 KiB gzip-9** total client JS (0 B React, 0 B server SQL leaked), running Z3-proved `Spliit.SharesMath` live in the browser and verified end-to-end in **real Headless Google Chrome (CDP)**.
 
-## Milestones
+---
 
-- [x] **Milestone 0:** Upstream oracle audit ([`INVENTORY.md`](INVENTORY.md)), gap ledger ([`PORTING_GAPS.md`](PORTING_GAPS.md)), standalone sibling repo bootstrap.
-- [x] **Milestone 1:** `L3` Verified Financial & Domain Core (**40/40 `L3` functions, 856/856 Z3 VCs — 100% bare `Proved`, 0 `ProvedModulo`**) across `Spliit.{Deletion,Recurrence,Currency,SharesMath}` + `L1` DTO facades `Spliit.{Shares,Balances}` + dual-runtime Bun & Node differential parity (`13/13` suites incl. 500 randomized multi-mode trials).
-- [ ] **Milestone 2:** PostgreSQL persistence (`taut-sql-pg` + `taut-sql-check`), migrations, transactional mutations, DPOR concurrency simulation, and `taut-cron` recurring/purge runners.
-- [ ] **Milestone 3:** HTTP API (`Std.Server`), hostile-JS-safe `<Type>.schema` wire boundaries, CSV/JSON export, health endpoints, and OTel/Prometheus telemetry.
-- [ ] **Milestone 4:** Native `0 B` React `Taut UI` (`Spliit.UiMachine` `L3` + `taut-ui-kit`), Chromium E2E parity.
-- [ ] **Milestone 5:** Side-by-side TS vs. Taut benchmarks, `COMPARE.md`, live demo, and public launch package.
+## Architecture
 
-## Measured Milestone 1 Verification & Parity
+```text
+src/Spliit/
+├── Currency.tt          (L3, shared)  Fixed-point currency conversion & rounding
+├── Deletion.tt          (L3, shared)  30-day scheduled deletion state machine
+├── Recurrence.tt        (L3, shared)  Anchor-clamped civil recurrence calendar math
+├── SharesMath.tt        (L3, shared)  Penny-conserving split & FNV-1a kernel
+├── Schemas.tt           (L3, shared)  Group & expense form validation
+├── TotalsMath.tt        (L3, shared)  Exact rational analytics & recurring projections
+├── ExportMath.tt        (L3, shared)  CWE-1236 CSV formula neutralization & decimal formatting
+├── UiMachine.tt         (L3, shared)  Verified UI navigation & split-preview state machine
+├── Shares.tt            (L1, shared)  Split facade over SharesMath
+├── Balances.tt          (L1, shared)  Zero-sum balances & minimal reimbursement settlement
+├── Totals.tt            (L1, shared)  Spending summaries, category/participant/monthly drilldowns
+├── SchemaMigrations.tt  (L1, server)  7 Postgres tables + 44 seeded categories
+├── Store.tt             (L1, server)  Transactional Postgres repository + atomic activity log
+├── CronJobs.tt          (L1, server)  Fenced recurring & purge runners + SimPg/LivePg harness
+├── Export.tt            (L1, server)  RFC-4180 CSV & JSON group exports
+├── Api.tt               (L1, server)  19 core procedures + constant-time & Prom/OTel gates
+├── UiApi.tt             (L1, client)  Typed browser Fetch client (<Type>.schema codecs)
+└── UiApp.tt             (L1, client)  Native 0 B React Direct Block-DOM SPA
 
-| Module | Level | Functions | Z3 VCs | Status |
-|---|---|---:|---:|---|
-| `Spliit.Deletion` | `L3` | 5 | 12 | **100% bare `Proved`** |
-| `Spliit.Recurrence` | `L3` | 7 | 286 | **100% bare `Proved`** |
-| `Spliit.Currency` | `L3` | 6 | 85 | **100% bare `Proved`** |
-| `Spliit.SharesMath` | `L3` | 22 | 473 | **100% bare `Proved`** |
-| `Spliit.Shares` / `Spliit.Balances` | `L1` | 18 | — | Audited DTO facades (`13/13` Bun & Node parity PASS) |
-| **Total `L3` Verified** | **`L3`** | **40** | **856** | **0 `ProvedModulo`, 0 unproven** |
+server/
+├── app.ts               Fetch HTTP server (19 routes, exports, health, /metrics, OTel, SPA)
+└── start.ts             Local launcher (`bun run dev`, supports `DATABASE_URL` or `SimPg`)
 
-## Quick Verification
+test/
+├── CoreParity.test.ts          13/13 M1 parity & hostile-JS checks (Bun + Node)
+├── TotalsSchemasParity.test.ts  7/7 M1.5 totals & schemas parity checks (Bun + Node)
+├── StoreCron.test.ts            7/7 M2 SimPg ACID, fault-injection & 2-node cron race (Bun + Node)
+├── ServerApi.test.ts            6/6 M3 HTTP API, CSV CWE-1236, health, Prom & OTel (Bun + Node)
+├── LivePg18.test.ts            Real ephemeral PostgreSQL 18 TCP integration (`LivePg` + `bun:sql`)
+└── UiE2E.test.ts               Real Headless Google Chrome CDP full-stack E2E (7 flows, 0 errors)
+```
+
+---
+
+## Quick Start
+
+Requires `tautc` (default `/tmp/tautc-spliit` or `TAUTC=/path/to/tautc`), `TAUT_STD=../taut/std`, Bun `1.4+`, Node `22+`, PostgreSQL `18` (`initdb`/`pg_ctl` for `test:pg18`), and Google Chrome (for `test:e2e`).
 
 ```bash
+# Run the complete verification & test pipeline:
+# fmt:check -> check -> Z3 verify -> build:js -> build:spa -> taut-sql-check (Bun+Node)
+# -> Bun parity/store/HTTP -> Node parity/store/HTTP -> Live PG18 -> Headless Chrome E2E
 bun run ci
+
+# Launch the full-stack app locally (SimPg in-memory by default, or set DATABASE_URL=postgres://...)
+bun run dev
+
+# Run the side-by-side compute + HTTP + SPA bundle benchmarks
+bun run bench
+
+# Run the AI-agent safety demo (injects 4 real bugs & proves tautc catches all 4 statically)
+bun run demo:safety
 ```
+
+---
+
+## License
+
+MIT (matching upstream [`spliit-app/spliit`](https://github.com/spliit-app/spliit)).

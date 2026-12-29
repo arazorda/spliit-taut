@@ -12,6 +12,8 @@
     "build:js": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; rm -rf dist && \"$TAUTC\" --std-dir \"$STD\" build --js --opt --out dist . && cp ../taut/packages/taut-sql-pg/runtime/taut_pg.mjs ../taut/packages/taut-cron/runtime/taut_cron.mjs ../taut/packages/taut-prom/runtime/taut_prom.mjs ../taut/packages/taut-otel/runtime/otel_server.mjs ../taut/std/runtime/_taut_http_server.mjs ../taut/std/runtime/_taut_rpc.mjs dist/",
     "build:spa": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; rm -rf dist-spa && \"$TAUTC\" --std-dir \"$STD\" build --spa --opt --no-sourcemap --out dist-spa .",
     "dev": "bun run server/start.ts",
+    "bench": "bun run scripts/bench.ts && node scripts/bench.ts",
+    "demo:safety": "node scripts/ai-safety-demo.mjs",
     "check:sql:bun": "bun run scripts/check-sql.mjs",
     "check:sql:node": "node scripts/check-sql.mjs",
     "check:sql": "bun run check:sql:bun && bun run check:sql:node",
