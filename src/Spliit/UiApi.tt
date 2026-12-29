@@ -22,16 +22,15 @@ fn map_http_status(
   code: Int,
 ) -> Core.Option.Option(UiApiError)
   uses {}
-= if code == 422 || code == 400 {
-  Core.Option.Option.Some(UiApiError.ValidationFailed)
-} else if code == 404 {
-  Core.Option.Option.Some(UiApiError.NotFound)
-} else if code == 409 {
-  Core.Option.Option.Some(UiApiError.Conflict)
-} else if code >= 500 {
-  Core.Option.Option.Some(UiApiError.ServerFailed)
-} else {
-  Core.Option.Option.None
+= match code {
+  400 | 422 => Core.Option.Option.Some(UiApiError.ValidationFailed),
+  404 => Core.Option.Option.Some(UiApiError.NotFound),
+  409 => Core.Option.Option.Some(UiApiError.Conflict),
+  _ => if code >= 500 {
+    Core.Option.Option.Some(UiApiError.ServerFailed)
+  } else {
+    Core.Option.Option.None
+  },
 }
 
 pub fn fetch_group_bundle(

@@ -30,29 +30,21 @@ pub fn pow10_digits(
 ) -> Int
   uses {}
   ensures match outcome {
-    Ok(p) => p == (if digits == 0 {
-      1
-    } else if digits == 1 {
-      10
-    } else if digits == 2 {
-      100
-    } else if digits == 3 {
-      1_000
-    } else {
-      10_000
-    }),
+    Ok(p) => p == match digits {
+      0 => 1,
+      1 => 10,
+      2 => 100,
+      3 => 1_000,
+      _ => 10_000,
+    },
     Fail(_) => false,
   }
-= if digits == 0 {
-  1
-} else if digits == 1 {
-  10
-} else if digits == 2 {
-  100
-} else if digits == 3 {
-  1_000
-} else {
-  10_000
+= match digits {
+  0 => 1,
+  1 => 10,
+  2 => 100,
+  3 => 1_000,
+  _ => 10_000,
 }
 
 -- Exact `Decimal53(2)` conversion from original currency to group currency (`HalfEven`).

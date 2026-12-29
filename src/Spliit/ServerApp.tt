@@ -149,30 +149,23 @@ fn split_mode_of(
   s: Text,
 ) -> Spliit.Shares.SplitMode
   uses {}
-= if s == "ByShares" {
-  ByShares
-} else if s == "ByPercentage" {
-  ByPercentage
-} else if s == "ByAmount" {
-  ByAmount
-} else {
-  Evenly
+= match s {
+  "ByShares" => ByShares,
+  "ByPercentage" => ByPercentage,
+  "ByAmount" => ByAmount,
+  _ => Evenly,
 }
 
 fn recurrence_of(
   s: Text,
 ) -> Spliit.Recurrence.RecurrenceRule
   uses {}
-= if s == "Daily" {
-  Daily
-} else if s == "Weekly" {
-  Weekly
-} else if s == "Monthly" {
-  Monthly
-} else if s == "Yearly" {
-  Yearly
-} else {
-  NoneRule
+= match s {
+  "Daily" => Daily,
+  "Weekly" => Weekly,
+  "Monthly" => Monthly,
+  "Yearly" => Yearly,
+  _ => NoneRule,
 }
 
 fn find_part_name(

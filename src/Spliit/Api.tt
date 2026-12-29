@@ -97,14 +97,11 @@ pub export fn authorize_metrics_scrape(
 ) -> Int
   uses {}
 = {
-  let mode = if access_mode == "bearer" {
-    TautProm.Policy.ScrapeAccessMode.BearerAuth
-  } else if access_mode == "separate_port" {
-    TautProm.Policy.ScrapeAccessMode.SeparatePort
-  } else if access_mode == "public" {
-    TautProm.Policy.ScrapeAccessMode.PublicOptIn
-  } else {
-    TautProm.Policy.ScrapeAccessMode.Disabled
+  let mode = match access_mode {
+    "bearer" => TautProm.Policy.ScrapeAccessMode.BearerAuth,
+    "separate_port" => TautProm.Policy.ScrapeAccessMode.SeparatePort,
+    "public" => TautProm.Policy.ScrapeAccessMode.PublicOptIn,
+    _ => TautProm.Policy.ScrapeAccessMode.Disabled,
   }
   let safe_scrape_port = if scrape_port >= 1 && scrape_port <= 65535 {
     scrape_port
@@ -143,20 +140,17 @@ pub export fn http_status_for_error_kind(
   kind: Text,
 ) -> Int
   uses {}
-= if kind == "Spliit.Store.StoreError.Validation" {
-  422
-} else if kind == "Spliit.Store.StoreError.GroupNotFound" || kind == "Spliit.Store.StoreError.ExpenseNotFound" {
-  404
-} else if kind == "Spliit.Store.StoreError.InvalidParticipant" {
-  400
-} else if kind == "Spliit.Store.StoreError.ParticipantInUse" || kind == "Spliit.Store.StoreError.Deletion" {
-  409
-} else if kind == "Spliit.Store.StoreError.CommitUncertain" {
-  503
-} else if Text.starts_with(kind, "Taut.Boundary.") {
-  400
-} else {
-  500
+= match kind {
+  "Spliit.Store.StoreError.Validation" => 422,
+  "Spliit.Store.StoreError.GroupNotFound" | "Spliit.Store.StoreError.ExpenseNotFound" => 404,
+  "Spliit.Store.StoreError.InvalidParticipant" => 400,
+  "Spliit.Store.StoreError.ParticipantInUse" | "Spliit.Store.StoreError.Deletion" => 409,
+  "Spliit.Store.StoreError.CommitUncertain" => 503,
+  _ => if Text.starts_with(kind, "Taut.Boundary.") {
+    400
+  } else {
+    500
+  },
 }
 
 -- ---------------------------------------------------------------------------

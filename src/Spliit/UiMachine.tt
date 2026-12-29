@@ -54,16 +54,12 @@ pub fn index_to_tab(
     Ok(t) => tab_to_index(t) == idx,
     Fail(_) => false,
   }
-= if idx == 0 {
-  SpliitTab.ExpensesTab
-} else if idx == 1 {
-  SpliitTab.BalancesTab
-} else if idx == 2 {
-  SpliitTab.StatsTab
-} else if idx == 3 {
-  SpliitTab.ActivityTab
-} else {
-  SpliitTab.SettingsTab
+= match idx {
+  0 => SpliitTab.ExpensesTab,
+  1 => SpliitTab.BalancesTab,
+  2 => SpliitTab.StatsTab,
+  3 => SpliitTab.ActivityTab,
+  _ => SpliitTab.SettingsTab,
 }
 
 -- Constructs a Z3-verified 5-tab `UiKit.Tabs.TabState` positioned at `tab`.

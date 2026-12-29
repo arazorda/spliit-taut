@@ -215,14 +215,11 @@ fn split_mode_from_text(
   s: Text,
 ) -> Spliit.Shares.SplitMode
   uses {}
-= if s == "ByShares" {
-  ByShares
-} else if s == "ByPercentage" {
-  ByPercentage
-} else if s == "ByAmount" {
-  ByAmount
-} else {
-  Evenly
+= match s {
+  "ByShares" => ByShares,
+  "ByPercentage" => ByPercentage,
+  "ByAmount" => ByAmount,
+  _ => Evenly,
 }
 
 fn recurrence_rule_to_text(
@@ -241,16 +238,12 @@ fn recurrence_rule_from_text(
   s: Text,
 ) -> Spliit.Recurrence.RecurrenceRule
   uses {}
-= if s == "Daily" {
-  Daily
-} else if s == "Weekly" {
-  Weekly
-} else if s == "Monthly" {
-  Monthly
-} else if s == "Yearly" {
-  Yearly
-} else {
-  NoneRule
+= match s {
+  "Daily" => Daily,
+  "Weekly" => Weekly,
+  "Monthly" => Monthly,
+  "Yearly" => Yearly,
+  _ => NoneRule,
 }
 
 fn is_recurring_rule(

@@ -204,16 +204,15 @@ fn check_participants_valid(
       }
     },
   )
-  if err_code == 1 {
-    fail ParticipantIdTooLong
-  } else if err_code == 2 {
-    fail ParticipantNameTooShort
-  } else if err_code == 3 {
-    fail ParticipantNameTooLong
-  } else if has_duplicate_participant_names(participants: participants) {
-    fail DuplicateParticipantName
-  } else {
-    ()
+  match err_code {
+    1 => fail ParticipantIdTooLong,
+    2 => fail ParticipantNameTooShort,
+    3 => fail ParticipantNameTooLong,
+    _ => if has_duplicate_participant_names(participants: participants) {
+      fail DuplicateParticipantName
+    } else {
+      ()
+    },
   }
 }
 
@@ -361,36 +360,24 @@ fn check_expense_paid_for(
       PaidForCheckAcc { err: 0, sum: acc.sum + pf.shares, out: Array.push(acc.out, value: entry) }
     },
   )
-  if checked.err == 1 {
-    fail ParticipantRefEmpty
-  } else if checked.err == 2 {
-    fail ParticipantRefTooLong
-  } else if checked.err == 3 {
-    fail ZeroOrNegativeShares
-  } else if checked.err == 4 {
-    fail AmountOutOfRange
-  } else {
-    let mode_ok = match split_mode {
-      Evenly => 0,
-      ByShares => 0,
+  match checked.err {
+    1 => fail ParticipantRefEmpty,
+    2 => fail ParticipantRefTooLong,
+    3 => fail ZeroOrNegativeShares,
+    4 => fail AmountOutOfRange,
+    _ => match split_mode {
+      Evenly | ByShares => checked.out,
       ByAmount => if checked.sum == amount {
-        0
+        checked.out
       } else {
-        1
+        fail AmountSumMismatch { expected: amount, actual: checked.sum }
       },
       ByPercentage => if checked.sum == 10_000 {
-        0
+        checked.out
       } else {
-        2
+        fail PercentageSumMismatch { actual: checked.sum }
       },
-    }
-    if mode_ok == 1 {
-      fail AmountSumMismatch { expected: amount, actual: checked.sum }
-    } else if mode_ok == 2 {
-      fail PercentageSumMismatch { actual: checked.sum }
-    } else {
-      checked.out
-    }
+    },
   }
 }
 

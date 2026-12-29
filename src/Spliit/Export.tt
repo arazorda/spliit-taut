@@ -115,28 +115,22 @@ fn split_mode_label(
   s: Text,
 ) -> Text
   uses {}
-= if s == "ByShares" {
-  "Unevenly - By shares"
-} else if s == "ByPercentage" {
-  "Unevenly - By percentage"
-} else if s == "ByAmount" {
-  "Unevenly - By amount"
-} else {
-  "Evenly"
+= match s {
+  "ByShares" => "Unevenly - By shares",
+  "ByPercentage" => "Unevenly - By percentage",
+  "ByAmount" => "Unevenly - By amount",
+  _ => "Evenly",
 }
 
 fn split_mode_of(
   s: Text,
 ) -> Spliit.Shares.SplitMode
   uses {}
-= if s == "ByShares" {
-  ByShares
-} else if s == "ByPercentage" {
-  ByPercentage
-} else if s == "ByAmount" {
-  ByAmount
-} else {
-  Evenly
+= match s {
+  "ByShares" => ByShares,
+  "ByPercentage" => ByPercentage,
+  "ByAmount" => ByAmount,
+  _ => Evenly,
 }
 
 fn find_participant_name(
