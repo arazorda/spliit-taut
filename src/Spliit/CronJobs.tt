@@ -77,24 +77,6 @@ pub fn run_fenced_purge_tick(
 -- ---------------------------------------------------------------------------
 -- Exported Server Driver Harness (SimPg + LivePg) for Integration & Fault Tests
 -- ---------------------------------------------------------------------------
-fn run_store_to_outcome(
-  body: fn() -> a fails Spliit.Store.StoreError uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock, ..e },
-) -> Outcome(a, Spliit.Store.StoreError)
-  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock, ..e }
-= try {
-  Ok(body().await?)
-} catch {
-  Spliit.Store.StoreError.Validation(e) => Fail(Spliit.Store.StoreError.Validation(e)),
-  Spliit.Store.StoreError.Deletion(e) => Fail(Spliit.Store.StoreError.Deletion(e)),
-  Spliit.Store.StoreError.GroupNotFound => Fail(Spliit.Store.StoreError.GroupNotFound),
-  Spliit.Store.StoreError.ExpenseNotFound => Fail(Spliit.Store.StoreError.ExpenseNotFound),
-  Spliit.Store.StoreError.InvalidParticipant(p) => Fail(Spliit.Store.StoreError.InvalidParticipant(p)),
-  Spliit.Store.StoreError.ParticipantInUse(p) => Fail(Spliit.Store.StoreError.ParticipantInUse(p)),
-  Spliit.Store.StoreError.CommitUncertain => Fail(Spliit.Store.StoreError.CommitUncertain),
-  Spliit.Store.StoreError.SqlFailure(m) => Fail(Spliit.Store.StoreError.SqlFailure(m)),
-  Spliit.Store.StoreError.RandomFailure => Fail(Spliit.Store.StoreError.RandomFailure),
-}
-
 fn with_db_driver(
   use_live: Bool,
   key_or_adapter: Text,
@@ -109,9 +91,9 @@ fn with_db_driver(
     fn() => {
       let inner = try {
         if use_live {
-          TautPg.Driver.with_live_pg(adapter_name: key_or_adapter, body: fn() => run_store_to_outcome(body: body).await).await?
+          TautPg.Driver.with_live_pg(adapter_name: key_or_adapter, body: fn() => Spliit.Store.run_store_to_outcome(body: body).await).await?
         } else {
-          TautPg.Driver.with_sim_pg(key: key_or_adapter, body: fn() => run_store_to_outcome(body: body).await).await?
+          TautPg.Driver.with_sim_pg(key: key_or_adapter, body: fn() => Spliit.Store.run_store_to_outcome(body: body).await).await?
         }
       } catch {
         Std.Sql.SqlError.ReadOnlyViolation(m) => fail Spliit.Store.StoreError.SqlFailure(m),
@@ -148,9 +130,9 @@ fn with_db_driver_sim_clock(
     fn() => {
       let inner = try {
         if use_live {
-          TautPg.Driver.with_live_pg(adapter_name: key_or_adapter, body: fn() => run_store_to_outcome(body: body).await).await?
+          TautPg.Driver.with_live_pg(adapter_name: key_or_adapter, body: fn() => Spliit.Store.run_store_to_outcome(body: body).await).await?
         } else {
-          TautPg.Driver.with_sim_pg(key: key_or_adapter, body: fn() => run_store_to_outcome(body: body).await).await?
+          TautPg.Driver.with_sim_pg(key: key_or_adapter, body: fn() => Spliit.Store.run_store_to_outcome(body: body).await).await?
         }
       } catch {
         Std.Sql.SqlError.ReadOnlyViolation(m) => fail Spliit.Store.StoreError.SqlFailure(m),

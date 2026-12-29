@@ -1,14 +1,16 @@
--- Spliit in Taut — Spliit.HttpContract (Shared Wire DTOs, realm shared)
+-- Spliit in Taut — Spliit.HttpContract (Shared Wire DTOs & Invariants, realm shared)
 -- Single source of truth for wire DTOs shared between `Spliit.ServerApp`
--- (`realm server`) and `Spliit.UiApi` / `Spliit.UiApp` (`realm client`).
--- Ready for native `pub remote fn` HTTP route declarations as soon as GAP-017
--- (`Host` excluded from wire-visible capabilities on `remote fn`) lands.
+-- (`realm server`) and `Spliit.UiApi` / `Spliit.UiApp` (`realm client`), using
+-- real ADTs (`SplitMode`, `RecurrenceRule`) and struct `invariant` bounds.
+-- (See PORTING_GAPS.md GAP-020 on `Domain.to_int` unboxing.)
 module Spliit.HttpContract
 level L1
 realm shared
 
 import Core.Array
 import Core.Option
+import Spliit.Recurrence
+import Spliit.Shares
 
 pub struct UiParticipant {
   id: Text,
@@ -23,10 +25,11 @@ pub struct UiExpense {
   paid_by_id: Text,
   paid_by_name: Text,
   category_name: Text,
-  split_mode: Text,
+  split_mode: Spliit.Shares.SplitMode,
   is_reimbursement: Bool,
-  recurrence_rule: Text,
+  recurrence_rule: Spliit.Recurrence.RecurrenceRule,
 }
+  invariant -1_000_000_000 <= self.amount && self.amount <= 1_000_000_000
 
 pub struct UiBalance {
   participant_id: Text,
@@ -50,6 +53,8 @@ pub struct UiCategoryStat {
   total: Int,
   count: Int,
 }
+  invariant 0 <= self.category_id && self.category_id <= 43
+  invariant self.count >= 0
 
 pub struct UiActivity {
   id: Text,
@@ -87,11 +92,13 @@ pub struct CreateExpensePayload {
   paid_by: Text,
   date_iso: Text,
   category_id: Int,
-  split_mode: Text,
+  split_mode: Spliit.Shares.SplitMode,
   is_reimbursement: Bool,
-  recurrence_rule: Text,
+  recurrence_rule: Spliit.Recurrence.RecurrenceRule,
   paid_for_ids: Array(Text),
 }
+  invariant 0 <= self.category_id && self.category_id <= 43
+  invariant -1_000_000_000 <= self.amount && self.amount <= 1_000_000_000
 
 pub struct ScheduleDeletePayload {
   group_name: Text,

@@ -20,6 +20,11 @@ import {
   sim_query_log,
   sim_reset_db,
 } from "../dist/Spliit.CronJobs.mjs";
+import {
+  check_fenced_cron_race,
+  check_simpg_deletion_and_csv,
+  check_simpg_store_crud,
+} from "../dist/Spliit.ServerTests.mjs";
 import { setSimClock } from "../dist/_taut_services.mjs";
 
 const runtimeName =
@@ -480,7 +485,15 @@ async function runSuite() {
     passed++;
   }
 
-  console.log(`M2 Store & Cron Suite (${runtimeName}): ${passed}/7 suites PASS`);
+  // 8. Pure-Taut Server Integration Tests (`Spliit.ServerTests.tt`)
+  {
+    assert.equal(unwrapOk(await check_simpg_store_crud(), "Spliit.ServerTests.check_simpg_store_crud"), true);
+    assert.equal(unwrapOk(await check_simpg_deletion_and_csv(), "Spliit.ServerTests.check_simpg_deletion_and_csv"), true);
+    assert.equal(unwrapOk(await check_fenced_cron_race(), "Spliit.ServerTests.check_fenced_cron_race"), true);
+    passed++;
+  }
+
+  console.log(`M2 Store & Cron Suite (${runtimeName}): ${passed}/8 suites PASS`);
 }
 
 await runSuite();

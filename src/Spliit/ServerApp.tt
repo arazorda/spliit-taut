@@ -1,6 +1,7 @@
 -- Spliit in Taut — Spliit.ServerApp (Pure Taut UI Bundle & Route Service)
 -- Moves `build_ui_group_bundle`, ISO date parsing, and all `/api/ui/*` handlers
--- completely out of TypeScript and into pure `.tt` (`realm server`).
+-- completely out of JS/TS and into pure `.tt` (`realm server`) using canonical
+-- `Spliit.Store` helpers, nominal `domain` types, and `Array.map`/`Array.filter`.
 module Spliit.ServerApp
 level L1
 realm server
@@ -25,24 +26,6 @@ import Std.Sql
 import Std.SqlAsync
 import TautPg.Driver
 
-fn run_store_to_outcome(
-  body: fn() -> a fails Spliit.Store.StoreError uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock },
-) -> Outcome(a, Spliit.Store.StoreError)
-  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock }
-= try {
-  Ok(body().await?)
-} catch {
-  Spliit.Store.StoreError.Validation(e) => Fail(Spliit.Store.StoreError.Validation(e)),
-  Spliit.Store.StoreError.Deletion(e) => Fail(Spliit.Store.StoreError.Deletion(e)),
-  Spliit.Store.StoreError.GroupNotFound => Fail(Spliit.Store.StoreError.GroupNotFound),
-  Spliit.Store.StoreError.ExpenseNotFound => Fail(Spliit.Store.StoreError.ExpenseNotFound),
-  Spliit.Store.StoreError.InvalidParticipant(p) => Fail(Spliit.Store.StoreError.InvalidParticipant(p)),
-  Spliit.Store.StoreError.ParticipantInUse(p) => Fail(Spliit.Store.StoreError.ParticipantInUse(p)),
-  Spliit.Store.StoreError.CommitUncertain => Fail(Spliit.Store.StoreError.CommitUncertain),
-  Spliit.Store.StoreError.SqlFailure(m) => Fail(Spliit.Store.StoreError.SqlFailure(m)),
-  Spliit.Store.StoreError.RandomFailure => Fail(Spliit.Store.StoreError.RandomFailure),
-}
-
 fn with_srv_db(
   use_live: Bool,
   key_or_adapter: Text,
@@ -57,9 +40,9 @@ fn with_srv_db(
     fn() => {
       let inner = try {
         if use_live {
-          TautPg.Driver.with_live_pg(adapter_name: key_or_adapter, body: fn() => run_store_to_outcome(body: body).await).await?
+          TautPg.Driver.with_live_pg(adapter_name: key_or_adapter, body: fn() => Spliit.Store.run_store_to_outcome(body: body).await).await?
         } else {
-          TautPg.Driver.with_sim_pg(key: key_or_adapter, body: fn() => run_store_to_outcome(body: body).await).await?
+          TautPg.Driver.with_sim_pg(key: key_or_adapter, body: fn() => Spliit.Store.run_store_to_outcome(body: body).await).await?
         }
       } catch {
         Std.Sql.SqlError.ReadOnlyViolation(m) => fail Spliit.Store.StoreError.SqlFailure(m),
@@ -81,16 +64,6 @@ fn with_srv_db(
     },
   ).await,
 ).await
-
-fn pad2(
-  n: Int,
-) -> Text
-  uses {}
-= if n < 10 {
-  "0" ++ Int.to_text(n)
-} else {
-  Int.to_text(n)
-}
 
 fn parse_uint_simple(
   s: Text,
@@ -145,73 +118,48 @@ pub export fn parse_iso_calendar_date(
   }
 }
 
-fn split_mode_of(
-  s: Text,
-) -> Spliit.Shares.SplitMode
+fn clamp_category_id(
+  cid: Int,
+) -> Int
   uses {}
-= match s {
-  "ByShares" => ByShares,
-  "ByPercentage" => ByPercentage,
-  "ByAmount" => ByAmount,
-  _ => Evenly,
+= if cid < 0 || cid > 43 {
+  0
+} else {
+  cid
 }
 
-fn recurrence_of(
-  s: Text,
-) -> Spliit.Recurrence.RecurrenceRule
+fn clamp_amount_minor(
+  amt: Int,
+) -> Int
   uses {}
-= match s {
-  "Daily" => Daily,
-  "Weekly" => Weekly,
-  "Monthly" => Monthly,
-  "Yearly" => Yearly,
-  _ => NoneRule,
-}
+= Int.clamp(amt, -1_000_000_000, 1_000_000_000)
 
 fn find_part_name(
   parts: Array(Spliit.Store.ParticipantRow),
   pid: Text,
 ) -> Text
   uses {}
-= Array.fold(
-  parts,
-  init: "Unknown",
-  step: fn(acc, p) => if p.id == pid {
-    p.name
-  } else {
-    acc
-  },
-)
+= match Array.find(parts, fn(p) => p.id == pid) {
+  Some(p) => p.name,
+  None => "Unknown",
+}
 
 fn find_cat_name(
   cats: Array(Spliit.Store.CategoryRow),
   cid: Int,
 ) -> Text
   uses {}
-= Array.fold(
-  cats,
-  init: "General",
-  step: fn(acc, c) => if c.id == cid {
-    c.name
-  } else {
-    acc
-  },
-)
+= match Array.find(cats, fn(c) => c.id == cid) {
+  Some(c) => c.name,
+  None => "General",
+}
 
 fn count_cat_exps(
   exps: Array(Spliit.Store.ExpenseDetail),
   cid: Int,
 ) -> Int
   uses {}
-= Array.fold(
-  exps,
-  init: 0,
-  step: fn(acc, d) => if d.expense.is_reimbursement == 0 && d.expense.category_id == cid {
-    acc + 1
-  } else {
-    acc
-  },
-)
+= Array.count_by(exps, fn(d) => d.expense.is_reimbursement == 0 && d.expense.category_id == cid)
 
 fn build_ui_bundle_in_db(
   group_id: Text,
@@ -237,34 +185,25 @@ fn build_ui_bundle_in_db(
         Some(ms) => ms,
         None => 0,
       }
-      let empty_p: Array(Spliit.HttpContract.UiParticipant) = []
-      let ui_parts = Array.fold(gwp.participants, init: empty_p, step: fn(acc, p) => Array.push(acc, value: Spliit.HttpContract.UiParticipant { id: p.id, name: p.name }))
-      let empty_e: Array(Spliit.HttpContract.UiExpense) = []
-      let ui_exps = Array.fold(
+      let ui_parts = Array.map(gwp.participants, fn(p) => Spliit.HttpContract.UiParticipant { id: p.id, name: p.name })
+      let ui_exps = Array.map(
         exps,
-        init: empty_e,
-        step: fn(acc, d) => {
+        fn(d) => {
           let e = d.expense
-          let item = Spliit.HttpContract.UiExpense { id: e.id, title: e.title, amount: e.amount, date_iso: Int.to_text(e.expense_year) ++ "-" ++ pad2(n: e.expense_month) ++ "-" ++ pad2(n: e.expense_day), paid_by_id: e.paid_by_id, paid_by_name: find_part_name(parts: gwp.participants, pid: e.paid_by_id), category_name: find_cat_name(cats: cats, cid: e.category_id), split_mode: e.split_mode, is_reimbursement: e.is_reimbursement != 0, recurrence_rule: e.recurrence_rule }
-          Array.push(acc, value: item)
+          Spliit.HttpContract.UiExpense { id: e.id, title: e.title, amount: clamp_amount_minor(amt: e.amount), date_iso: Int.to_text(e.expense_year) ++ "-" ++ Spliit.Store.pad2(n: e.expense_month) ++ "-" ++ Spliit.Store.pad2(n: e.expense_day), paid_by_id: e.paid_by_id, paid_by_name: find_part_name(parts: gwp.participants, pid: e.paid_by_id), category_name: find_cat_name(cats: cats, cid: e.category_id), split_mode: Spliit.Store.split_mode_from_text(s: e.split_mode), is_reimbursement: e.is_reimbursement != 0, recurrence_rule: Spliit.Store.recurrence_rule_from_text(s: e.recurrence_rule) }
         },
       )
-      let empty_b: Array(Spliit.HttpContract.UiBalance) = []
-      let ui_bals = Array.fold(bals.balances, init: empty_b, step: fn(acc, b) => Array.push(acc, value: Spliit.HttpContract.UiBalance { participant_id: b.participant_id, participant_name: find_part_name(parts: gwp.participants, pid: b.participant_id), paid: b.paid, paid_for: b.paid_for, total: b.total }))
-      let empty_r: Array(Spliit.HttpContract.UiReimbursement) = []
-      let ui_reimbs = Array.fold(bals.reimbursements, init: empty_r, step: fn(acc, r) => Array.push(acc, value: Spliit.HttpContract.UiReimbursement { from_id: r.from, from_name: find_part_name(parts: gwp.participants, pid: r.from), to_id: r.to, to_name: find_part_name(parts: gwp.participants, pid: r.to), amount: r.amount }))
-      let empty_c: Array(Spliit.HttpContract.UiCategoryStat) = []
-      let ui_cats = Array.fold(stats.by_category, init: empty_c, step: fn(acc, c) => Array.push(acc, value: Spliit.HttpContract.UiCategoryStat { category_id: c.category_id, name: c.name, total: c.total, count: count_cat_exps(exps: exps, cid: c.category_id) }))
-      let empty_a: Array(Spliit.HttpContract.UiActivity) = []
-      let ui_acts = Array.fold(
+      let ui_bals = Array.map(bals.balances, fn(b) => Spliit.HttpContract.UiBalance { participant_id: b.participant_id, participant_name: find_part_name(parts: gwp.participants, pid: b.participant_id), paid: b.paid, paid_for: b.paid_for, total: b.total })
+      let ui_reimbs = Array.map(bals.reimbursements, fn(r) => Spliit.HttpContract.UiReimbursement { from_id: r.from, from_name: find_part_name(parts: gwp.participants, pid: r.from), to_id: r.to, to_name: find_part_name(parts: gwp.participants, pid: r.to), amount: r.amount })
+      let ui_cats = Array.map(stats.by_category, fn(c) => Spliit.HttpContract.UiCategoryStat { category_id: clamp_category_id(cid: c.category_id), name: c.name, total: c.total, count: count_cat_exps(exps: exps, cid: c.category_id) })
+      let ui_acts = Array.map(
         acts,
-        init: empty_a,
-        step: fn(acc, a) => {
+        fn(a) => {
           let summary = match a.data {
             Some(s) => s,
             None => a.activity_type,
           }
-          Array.push(acc, value: Spliit.HttpContract.UiActivity { id: a.id, activity_type: a.activity_type, summary: summary, time_ms: a.time_ms })
+          Spliit.HttpContract.UiActivity { id: a.id, activity_type: a.activity_type, summary: summary, time_ms: a.time_ms }
         },
       )
       Spliit.HttpContract.UiGroupBundle { group_id: gwp.group.id, name: gwp.group.name, information: info_txt, currency: gwp.group.currency, delete_at_ms: del_ms, participants: ui_parts, expenses: ui_exps, balances: ui_bals, reimbursements: ui_reimbs, total_spending: stats.total_group_spending, estimated_monthly_recurring: stats.recurring.estimated_monthly, estimated_yearly_recurring: stats.recurring.estimated_yearly, by_category: ui_cats, activities: ui_acts }
@@ -293,8 +232,7 @@ pub export fn ui_create_group(
   use_live: use_live,
   key_or_adapter: key_or_adapter,
   body: fn() => {
-    let empty_p: Array(Spliit.Schemas.GroupParticipantInput) = []
-    let parts = Array.fold(payload.participant_names, init: empty_p, step: fn(acc, name) => Array.push(acc, value: Spliit.Schemas.GroupParticipantInput { id: None, name: name }))
+    let parts = Array.map(payload.participant_names, fn(name) => Spliit.Schemas.GroupParticipantInput { id: None, name: name })
     let form = Spliit.Schemas.GroupFormInput { name: payload.name, information: None, currency: payload.currency, currency_code: None, participants: parts }
     let gwp = Spliit.Store.create_group(input: form).await?
     build_ui_bundle_in_db(group_id: gwp.group.id, search_opt: None).await?
@@ -313,9 +251,8 @@ pub export fn ui_create_expense(
   use_live: use_live,
   key_or_adapter: key_or_adapter,
   body: fn() => {
-    let empty_pf: Array(Spliit.Schemas.ExpensePaidForInput) = []
-    let pf = Array.fold(payload.paid_for_ids, init: empty_pf, step: fn(acc, pid) => Array.push(acc, value: Spliit.Schemas.ExpensePaidForInput { participant_id: pid, shares: 1 }))
-    let form = Spliit.Schemas.ExpenseFormInput { expense_date: parse_iso_calendar_date(raw: payload.date_iso), title: payload.title, category_id: payload.category_id, amount: payload.amount, original_amount: None, original_currency: None, conversion_rate_micros: None, paid_by: payload.paid_by, paid_for: pf, split_mode: split_mode_of(s: payload.split_mode), is_reimbursement: payload.is_reimbursement, save_default_splitting_options: false, notes: None, recurrence_rule: recurrence_of(s: payload.recurrence_rule) }
+    let pf = Array.map(payload.paid_for_ids, fn(pid) => Spliit.Schemas.ExpensePaidForInput { participant_id: pid, shares: 1 })
+    let form = Spliit.Schemas.ExpenseFormInput { expense_date: parse_iso_calendar_date(raw: payload.date_iso), title: payload.title, category_id: payload.category_id, amount: payload.amount, original_amount: None, original_currency: None, conversion_rate_micros: None, paid_by: payload.paid_by, paid_for: pf, split_mode: payload.split_mode, is_reimbursement: payload.is_reimbursement, save_default_splitting_options: false, notes: None, recurrence_rule: payload.recurrence_rule }
     let _ = Spliit.Store.create_expense(group_id: group_id, input: form, actor_id: Some(payload.paid_by), expense_id_opt: None).await?
     build_ui_bundle_in_db(group_id: group_id, search_opt: None).await?
   },

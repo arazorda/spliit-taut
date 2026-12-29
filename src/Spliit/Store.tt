@@ -200,7 +200,7 @@ fn opt_int_param(
   Some(n) => Std.Sql.SqlParam.Int(n),
 }
 
-fn split_mode_to_text(
+pub fn split_mode_to_text(
   m: Spliit.Shares.SplitMode,
 ) -> Text
   uses {}
@@ -211,7 +211,7 @@ fn split_mode_to_text(
   ByAmount => "ByAmount",
 }
 
-fn split_mode_from_text(
+pub fn split_mode_from_text(
   s: Text,
 ) -> Spliit.Shares.SplitMode
   uses {}
@@ -222,7 +222,7 @@ fn split_mode_from_text(
   _ => Evenly,
 }
 
-fn recurrence_rule_to_text(
+pub fn recurrence_rule_to_text(
   r: Spliit.Recurrence.RecurrenceRule,
 ) -> Text
   uses {}
@@ -234,7 +234,7 @@ fn recurrence_rule_to_text(
   Yearly => "Yearly",
 }
 
-fn recurrence_rule_from_text(
+pub fn recurrence_rule_from_text(
   s: Text,
 ) -> Spliit.Recurrence.RecurrenceRule
   uses {}
@@ -244,6 +244,34 @@ fn recurrence_rule_from_text(
   "Monthly" => Monthly,
   "Yearly" => Yearly,
   _ => NoneRule,
+}
+
+pub fn pad2(
+  n: Int,
+) -> Text
+  uses {}
+= if n < 10 {
+  "0" ++ Int.to_text(n)
+} else {
+  Int.to_text(n)
+}
+
+pub fn run_store_to_outcome(
+  body: fn() -> a fails StoreError uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock, ..e },
+) -> Outcome(a, StoreError)
+  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock, ..e }
+= try {
+  Ok(body().await?)
+} catch {
+  StoreError.Validation(e) => Fail(StoreError.Validation(e)),
+  StoreError.Deletion(e) => Fail(StoreError.Deletion(e)),
+  StoreError.GroupNotFound => Fail(StoreError.GroupNotFound),
+  StoreError.ExpenseNotFound => Fail(StoreError.ExpenseNotFound),
+  StoreError.InvalidParticipant(p) => Fail(StoreError.InvalidParticipant(p)),
+  StoreError.ParticipantInUse(p) => Fail(StoreError.ParticipantInUse(p)),
+  StoreError.CommitUncertain => Fail(StoreError.CommitUncertain),
+  StoreError.SqlFailure(m) => Fail(StoreError.SqlFailure(m)),
+  StoreError.RandomFailure => Fail(StoreError.RandomFailure),
 }
 
 fn is_recurring_rule(
@@ -800,18 +828,7 @@ fn filter_paid_for_for_expense(
   expense_id: Text,
 ) -> Array(ExpensePaidForRow)
   uses {}
-= {
-  let empty: Array(ExpensePaidForRow) = []
-  Array.fold(
-    all_pf,
-    init: empty,
-    step: fn(acc, row) => if row.expense_id == expense_id {
-      Array.push(acc, value: row)
-    } else {
-      acc
-    },
-  )
-}
+= Array.filter(all_pf, fn(row) => row.expense_id == expense_id)
 
 fn find_recurring_for_expense(
   all_rec: Array(RecurringLinkRow),
@@ -866,8 +883,7 @@ pub fn list_expenses(
     let expenses = Std.SqlAsync.all(q: q, row: ExpenseRow.schema).await?
     let all_pf = Std.SqlAsync.all(q: Std.SqlAsync.read(sql: "SELECT pf.expense_id, pf.participant_id, pf.shares FROM spliit_expense_paid_for pf JOIN spliit_expense e ON e.id = pf.expense_id WHERE e.group_id = ? ORDER BY pf.participant_id ASC", params: [Std.Sql.SqlParam.Text(group_id)]), row: ExpensePaidForRow.schema).await?
     let all_rec = Std.SqlAsync.all(q: Std.SqlAsync.read(sql: "SELECT id, group_id, current_frame_expense_id, next_expense_created_at_ms, next_expense_year, next_expense_month, next_expense_day, anchor_day FROM spliit_recurring_expense_link WHERE group_id = ?", params: [Std.Sql.SqlParam.Text(group_id)]), row: RecurringLinkRow.schema).await?
-    let empty: Array(ExpenseDetail) = []
-    Array.fold(expenses, init: empty, step: fn(acc, e) => Array.push(acc, value: ExpenseDetail { expense: e, paid_for: filter_paid_for_for_expense(all_pf: all_pf, expense_id: e.id), recurring_link: find_recurring_for_expense(all_rec: all_rec, expense_id: e.id) }))
+    Array.map(expenses, fn(e) => ExpenseDetail { expense: e, paid_for: filter_paid_for_for_expense(all_pf: all_pf, expense_id: e.id), recurring_link: find_recurring_for_expense(all_rec: all_rec, expense_id: e.id) })
   },
 ).await?
 
@@ -986,10 +1002,7 @@ fn to_share_entries(
   rows: Array(ExpensePaidForRow),
 ) -> Array(Spliit.Shares.ShareEntry)
   uses {}
-= {
-  let empty: Array(Spliit.Shares.ShareEntry) = []
-  Array.fold(rows, init: empty, step: fn(acc, r) => Array.push(acc, value: Spliit.Shares.ShareEntry { participant_id: r.participant_id, shares: r.shares }))
-}
+= Array.map(rows, fn(r) => Spliit.Shares.ShareEntry { participant_id: r.participant_id, shares: r.shares })
 
 fn find_category_info(
   cats: Array(CategoryRow),
@@ -1013,15 +1026,7 @@ pub fn get_group_balances(
   uses { Std.SqlAsync.AsyncDb, Async }
 = {
   let details = list_expenses(group_id: group_id, search_opt: None, limit_opt: None, offset_opt: None).await?
-  let empty: Array(Spliit.Balances.ExpenseRecord) = []
-  let records = Array.fold(
-    details,
-    init: empty,
-    step: fn(acc, d) => {
-      let rec = Spliit.Balances.ExpenseRecord { id: Some(d.expense.id), paid_by: d.expense.paid_by_id, amount: d.expense.amount, split_mode: split_mode_from_text(s: d.expense.split_mode), is_reimbursement: d.expense.is_reimbursement != 0, paid_for: to_share_entries(rows: d.paid_for) }
-      Array.push(acc, value: rec)
-    },
-  )
+  let records = Array.map(details, fn(d) => Spliit.Balances.ExpenseRecord { id: Some(d.expense.id), paid_by: d.expense.paid_by_id, amount: d.expense.amount, split_mode: split_mode_from_text(s: d.expense.split_mode), is_reimbursement: d.expense.is_reimbursement != 0, paid_for: to_share_entries(rows: d.paid_for) })
   let bals = Spliit.Balances.get_balances(expenses: records)
   let reimbs = Spliit.Balances.get_suggested_reimbursements(balances: bals)
   GroupBalancesView { balances: bals, reimbursements: reimbs }
@@ -1042,19 +1047,15 @@ pub fn get_group_stats_overview(
     Some(gwp) => {
       let cats = list_categories().await?
       let details = list_expenses(group_id: group_id, search_opt: None, limit_opt: None, offset_opt: None).await?
-      let empty_stats: Array(Spliit.Totals.StatsExpense) = []
-      let all_stats = Array.fold(
+      let all_stats = Array.map(
         details,
-        init: empty_stats,
-        step: fn(acc, d) => {
+        fn(d) => {
           let dt = Spliit.Recurrence.CalendarDate { year: d.expense.expense_year, month: d.expense.expense_month, day: d.expense.expense_day }
-          let se = Spliit.Totals.StatsExpense { id: Some(d.expense.id), title: d.expense.title, expense_date: dt, amount: d.expense.amount, category: find_category_info(cats: cats, cid: d.expense.category_id), paid_by: d.expense.paid_by_id, paid_for: to_share_entries(rows: d.paid_for), split_mode: split_mode_from_text(s: d.expense.split_mode), is_reimbursement: d.expense.is_reimbursement != 0, recurrence_rule: recurrence_rule_from_text(s: d.expense.recurrence_rule) }
-          Array.push(acc, value: se)
+          Spliit.Totals.StatsExpense { id: Some(d.expense.id), title: d.expense.title, expense_date: dt, amount: d.expense.amount, category: find_category_info(cats: cats, cid: d.expense.category_id), paid_by: d.expense.paid_by_id, paid_for: to_share_entries(rows: d.paid_for), split_mode: split_mode_from_text(s: d.expense.split_mode), is_reimbursement: d.expense.is_reimbursement != 0, recurrence_rule: recurrence_rule_from_text(s: d.expense.recurrence_rule) }
         },
       )
       let filtered = Spliit.Totals.filter_expenses_by_date_range(expenses: all_stats, from_date: from_date, to_date: to_date)
-      let empty_p: Array(Spliit.Totals.ParticipantInfo) = []
-      let p_infos = Array.fold(gwp.participants, init: empty_p, step: fn(acc, p) => Array.push(acc, value: Spliit.Totals.ParticipantInfo { id: p.id, name: p.name }))
+      let p_infos = Array.map(gwp.participants, fn(p) => Spliit.Totals.ParticipantInfo { id: p.id, name: p.name })
       GroupStatsOverview { total_group_spending: Spliit.Totals.get_total_group_spending(expenses: filtered), active_user_paid_for: Spliit.Totals.get_total_active_user_paid_for(active_user_id: active_user_id, expenses: filtered), active_user_share: Spliit.Totals.get_total_active_user_share(active_user_id: active_user_id, expenses: filtered), summary: Spliit.Totals.get_spending_summary(expenses: filtered), by_category: Spliit.Totals.get_spending_by_category(expenses: filtered), by_participant: Spliit.Totals.get_spending_by_participant(participants: p_infos, expenses: filtered), over_time: Spliit.Totals.get_spending_over_time(expenses: filtered), recurring: Spliit.Totals.get_recurring_spending(expenses: filtered) }
     },
   }

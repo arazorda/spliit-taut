@@ -175,6 +175,12 @@ pub export fn has_duplicate_participant_names(
   res.1
 }
 
+type ParticipantCheck =
+  | ParticipantOk
+  | ParticipantErrIdTooLong
+  | ParticipantErrNameTooShort
+  | ParticipantErrNameTooLong
+
 fn check_participants_valid(
   participants: Array(GroupParticipantInput),
 ) -> ()
@@ -182,33 +188,34 @@ fn check_participants_valid(
   uses {}
   requires 1 <= Array.len(participants) && Array.len(participants) <= 100
 = {
-  let err_code = Array.fold(
+  let status = Array.fold(
     participants,
-    init: 0,
-    invariant (_i, acc) => 0 <= acc && acc <= 3,
-    step: fn(acc, p) => if acc != 0 {
-      acc
-    } else {
-      let id_bad = match p.id {
-        None => false,
-        Some(pid) => Text.utf16_len(pid) > 64,
-      }
-      if id_bad {
-        1
-      } else if Text.utf16_len(p.name) < 2 {
-        2
-      } else if Text.utf16_len(p.name) > 50 {
-        3
-      } else {
-        0
-      }
+    init: ParticipantCheck.ParticipantOk,
+    invariant (_i, _acc) => true,
+    step: fn(acc, p) => match acc {
+      ParticipantCheck.ParticipantOk => {
+        let id_bad = match p.id {
+          None => false,
+          Some(pid) => Text.utf16_len(pid) > 64,
+        }
+        if id_bad {
+          ParticipantCheck.ParticipantErrIdTooLong
+        } else if Text.utf16_len(p.name) < 2 {
+          ParticipantCheck.ParticipantErrNameTooShort
+        } else if Text.utf16_len(p.name) > 50 {
+          ParticipantCheck.ParticipantErrNameTooLong
+        } else {
+          ParticipantCheck.ParticipantOk
+        }
+      },
+      ParticipantCheck.ParticipantErrIdTooLong | ParticipantCheck.ParticipantErrNameTooShort | ParticipantCheck.ParticipantErrNameTooLong => acc,
     },
   )
-  match err_code {
-    1 => fail ParticipantIdTooLong,
-    2 => fail ParticipantNameTooShort,
-    3 => fail ParticipantNameTooLong,
-    _ => if has_duplicate_participant_names(participants: participants) {
+  match status {
+    ParticipantCheck.ParticipantErrIdTooLong => fail ParticipantIdTooLong,
+    ParticipantCheck.ParticipantErrNameTooShort => fail ParticipantNameTooShort,
+    ParticipantCheck.ParticipantErrNameTooLong => fail ParticipantNameTooLong,
+    ParticipantCheck.ParticipantOk => if has_duplicate_participant_names(participants: participants) {
       fail DuplicateParticipantName
     } else {
       ()
@@ -255,27 +262,34 @@ pub export fn validate_group_form(
   }
 }
 
+struct ValidatedExpenseScalars {
+  title: Text,
+  amount: Int,
+  paid_by: Text,
+}
+  invariant 2 <= Text.utf16_len(self.title) && Text.utf16_len(self.title) <= 200
+  invariant self.amount != 0 && -1_000_000_000 <= self.amount && self.amount <= 1_000_000_000
+  invariant !Text.is_empty(self.paid_by)
+
 fn check_expense_scalars(
-  input: ExpenseFormInput,
-) -> ()
+  title: Text,
+  amount: Int,
+  paid_by: Text,
+) -> ValidatedExpenseScalars
   fails SchemaError
   uses {}
-  ensures match outcome {
-    Ok(_) => 2 <= Text.utf16_len(input.title) && Text.utf16_len(input.title) <= 200 && input.amount != 0 && -1_000_000_000 <= input.amount && input.amount <= 1_000_000_000 && !Text.is_empty(input.paid_by),
-    Fail(_) => true,
-  }
-= if Text.utf16_len(input.title) < 2 {
+= if Text.utf16_len(title) < 2 {
   fail ExpenseTitleTooShort
-} else if Text.utf16_len(input.title) > 200 {
+} else if Text.utf16_len(title) > 200 {
   fail ExpenseTitleTooLong
-} else if input.amount == 0 {
+} else if amount == 0 {
   fail AmountZero
-} else if input.amount < -1_000_000_000 || input.amount > 1_000_000_000 {
+} else if amount < -1_000_000_000 || amount > 1_000_000_000 {
   fail AmountOutOfRange
-} else if Text.is_empty(input.paid_by) {
+} else if Text.is_empty(paid_by) {
   fail PaidByEmpty
 } else {
-  ()
+  ValidatedExpenseScalars { title: title, amount: amount, paid_by: paid_by }
 }
 
 fn check_expense_optionals(
@@ -284,96 +298,106 @@ fn check_expense_optionals(
   fails SchemaError
   uses {}
 = {
-  let orig_bad = match input.original_amount {
-    None => 0,
+  match input.original_amount {
+    None => (),
     Some(oa) => if oa == 0 {
-      1
+      fail OriginalAmountZero
     } else if oa < -1_000_000_000 || oa > 1_000_000_000 {
-      2
+      fail OriginalAmountOutOfRange
     } else {
-      0
+      ()
     },
   }
-  let rate_bad = match input.conversion_rate_micros {
-    None => false,
-    Some(r) => r <= 0,
-  }
-  let notes_bad = match input.notes {
-    None => false,
-    Some(n) => Text.utf16_len(n) > 5_000,
-  }
-  if orig_bad == 1 {
-    fail OriginalAmountZero
-  } else if orig_bad == 2 {
-    fail OriginalAmountOutOfRange
-  } else if !check_currency_code_valid(code: input.original_currency) {
+  if !check_currency_code_valid(code: input.original_currency) {
     fail InvalidCurrencyCode
-  } else if rate_bad {
-    fail ConversionRateNotPositive
-  } else if notes_bad {
-    fail NotesTooLong
   } else {
-    ()
+    match input.conversion_rate_micros {
+      Some(r) => if r <= 0 {
+        fail ConversionRateNotPositive
+      } else {
+        ()
+      },
+      None => (),
+    }
+    match input.notes {
+      Some(n) => if Text.utf16_len(n) > 5_000 {
+        fail NotesTooLong
+      } else {
+        ()
+      },
+      None => (),
+    }
   }
 }
 
+type PaidForCheck =
+  | PaidForOk
+  | PaidForErrRefEmpty
+  | PaidForErrRefTooLong
+  | PaidForErrZeroOrNegShares
+  | PaidForErrAmountOutOfRange
+
 struct PaidForCheckAcc {
-  err: Int,
+  status: PaidForCheck,
   sum: Int,
   out: Array(Spliit.Shares.ShareEntry),
 }
-  invariant 0 <= self.err && self.err <= 4
   invariant 0 <= self.sum && self.sum <= 100_000_000_000
   invariant Array.len(self.out) <= 100
+
+struct ValidatedPaidFor {
+  entries: Array(Spliit.Shares.ShareEntry),
+}
+  invariant 1 <= Array.len(self.entries) && Array.len(self.entries) <= 100
 
 fn check_expense_paid_for(
   paid_for: Array(ExpensePaidForInput),
   split_mode: Spliit.Shares.SplitMode,
   amount: Int,
-) -> Array(Spliit.Shares.ShareEntry)
+) -> ValidatedPaidFor
   fails SchemaError
   uses {}
   requires 1 <= Array.len(paid_for) && Array.len(paid_for) <= 100
   requires -1_000_000_000 <= amount && amount <= 1_000_000_000
-  ensures match outcome {
-    Ok(out) => 1 <= Array.len(out) && Array.len(out) <= 100,
-    Fail(_) => true,
-  }
 = {
   let empty_entries: Array(Spliit.Shares.ShareEntry) = []
   let checked = Array.fold(
     paid_for,
-    init: PaidForCheckAcc { err: 0, sum: 0, out: empty_entries },
-    invariant (i, acc) => (acc.err != 0 || Array.len(acc.out) == i) && acc.sum <= i * 1_000_000_000 && Array.len(acc.out) <= i,
-    step: fn(acc, pf) => if acc.err != 0 {
-      acc
-    } else if Text.is_empty(pf.participant_id) {
-      PaidForCheckAcc { err: 1, sum: acc.sum, out: acc.out }
-    } else if Text.utf16_len(pf.participant_id) > 64 {
-      PaidForCheckAcc { err: 2, sum: acc.sum, out: acc.out }
-    } else if pf.shares <= 0 {
-      PaidForCheckAcc { err: 3, sum: acc.sum, out: acc.out }
-    } else if pf.shares > 1_000_000_000 {
-      PaidForCheckAcc { err: 4, sum: acc.sum, out: acc.out }
-    } else {
-      let entry = Spliit.Shares.ShareEntry { participant_id: pf.participant_id, shares: pf.shares }
-      PaidForCheckAcc { err: 0, sum: acc.sum + pf.shares, out: Array.push(acc.out, value: entry) }
+    init: PaidForCheckAcc { status: PaidForCheck.PaidForOk, sum: 0, out: empty_entries },
+    invariant (i, acc) => (match acc.status {
+      PaidForCheck.PaidForOk => Array.len(acc.out) == i,
+      PaidForCheck.PaidForErrRefEmpty | PaidForCheck.PaidForErrRefTooLong | PaidForCheck.PaidForErrZeroOrNegShares | PaidForCheck.PaidForErrAmountOutOfRange => true,
+    }) && acc.sum <= i * 1_000_000_000 && Array.len(acc.out) <= i,
+    step: fn(acc, pf) => match acc.status {
+      PaidForCheck.PaidForOk => if Text.is_empty(pf.participant_id) {
+        PaidForCheckAcc { status: PaidForCheck.PaidForErrRefEmpty, sum: acc.sum, out: acc.out }
+      } else if Text.utf16_len(pf.participant_id) > 64 {
+        PaidForCheckAcc { status: PaidForCheck.PaidForErrRefTooLong, sum: acc.sum, out: acc.out }
+      } else if pf.shares <= 0 {
+        PaidForCheckAcc { status: PaidForCheck.PaidForErrZeroOrNegShares, sum: acc.sum, out: acc.out }
+      } else if pf.shares > 1_000_000_000 {
+        PaidForCheckAcc { status: PaidForCheck.PaidForErrAmountOutOfRange, sum: acc.sum, out: acc.out }
+      } else {
+        let entry = Spliit.Shares.ShareEntry { participant_id: pf.participant_id, shares: pf.shares }
+        PaidForCheckAcc { status: PaidForCheck.PaidForOk, sum: acc.sum + pf.shares, out: Array.push(acc.out, value: entry) }
+      },
+      PaidForCheck.PaidForErrRefEmpty | PaidForCheck.PaidForErrRefTooLong | PaidForCheck.PaidForErrZeroOrNegShares | PaidForCheck.PaidForErrAmountOutOfRange => acc,
     },
   )
-  match checked.err {
-    1 => fail ParticipantRefEmpty,
-    2 => fail ParticipantRefTooLong,
-    3 => fail ZeroOrNegativeShares,
-    4 => fail AmountOutOfRange,
-    _ => match split_mode {
-      Evenly | ByShares => checked.out,
+  match checked.status {
+    PaidForCheck.PaidForErrRefEmpty => fail ParticipantRefEmpty,
+    PaidForCheck.PaidForErrRefTooLong => fail ParticipantRefTooLong,
+    PaidForCheck.PaidForErrZeroOrNegShares => fail ZeroOrNegativeShares,
+    PaidForCheck.PaidForErrAmountOutOfRange => fail AmountOutOfRange,
+    PaidForCheck.PaidForOk => match split_mode {
+      Evenly | ByShares => ValidatedPaidFor { entries: checked.out },
       ByAmount => if checked.sum == amount {
-        checked.out
+        ValidatedPaidFor { entries: checked.out }
       } else {
         fail AmountSumMismatch { expected: amount, actual: checked.sum }
       },
       ByPercentage => if checked.sum == 10_000 {
-        checked.out
+        ValidatedPaidFor { entries: checked.out }
       } else {
         fail PercentageSumMismatch { actual: checked.sum }
       },
@@ -388,29 +412,16 @@ pub export fn validate_expense_form(
   fails SchemaError
   uses {}
   requires Array.len(input.paid_for) <= 200
-= if Text.utf16_len(input.title) < 2 {
-  fail ExpenseTitleTooShort
-} else if Text.utf16_len(input.title) > 200 {
-  fail ExpenseTitleTooLong
-} else if input.amount == 0 {
-  fail AmountZero
-} else if input.amount < -1_000_000_000 || input.amount > 1_000_000_000 {
-  fail AmountOutOfRange
-} else if Text.is_empty(input.paid_by) {
-  fail PaidByEmpty
-} else {
-  check_expense_optionals(input: input)?
+= {
+  let sc = check_expense_scalars(title: input.title, amount: input.amount, paid_by: input.paid_by)?
+  let _ = check_expense_optionals(input: input)?
   let pf_len = Array.len(input.paid_for)
   if pf_len < 1 {
     fail PaidForEmpty
   } else if pf_len > 100 {
     fail PaidForTooMany
   } else {
-    let entries = check_expense_paid_for(paid_for: input.paid_for, split_mode: input.split_mode, amount: input.amount)?
-    if Array.len(entries) < 1 || Array.len(entries) > 100 {
-      fail PaidForEmpty
-    } else {
-      ValidatedExpenseForm { expense_date: input.expense_date, title: input.title, category_id: input.category_id, amount: input.amount, original_amount: input.original_amount, original_currency: input.original_currency, conversion_rate_micros: input.conversion_rate_micros, paid_by: input.paid_by, paid_for: entries, split_mode: input.split_mode, save_default_splitting_options: input.save_default_splitting_options, is_reimbursement: input.is_reimbursement, notes: input.notes, recurrence_rule: input.recurrence_rule }
-    }
+    let pf = check_expense_paid_for(paid_for: input.paid_for, split_mode: input.split_mode, amount: sc.amount)?
+    ValidatedExpenseForm { expense_date: input.expense_date, title: sc.title, category_id: input.category_id, amount: sc.amount, original_amount: input.original_amount, original_currency: input.original_currency, conversion_rate_micros: input.conversion_rate_micros, paid_by: sc.paid_by, paid_for: pf.entries, split_mode: input.split_mode, save_default_splitting_options: input.save_default_splitting_options, is_reimbursement: input.is_reimbursement, notes: input.notes, recurrence_rule: input.recurrence_rule }
   }
 }

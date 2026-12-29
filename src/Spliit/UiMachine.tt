@@ -91,6 +91,20 @@ pub fn next_group_tab(
   index_to_tab(st.active)
 }
 
+-- Applies WAI-ARIA keyboard navigation (`ArrowRight`, `ArrowLeft`, `Home`, `End`) via Z3-proved `UiKit.Tabs.on_key`.
+pub fn tab_on_key(
+  tab: SpliitTab,
+  key: Text,
+) -> SpliitTab
+  ensures match outcome {
+    Ok(next) => 0 <= tab_to_index(next) && tab_to_index(next) < 5,
+    Fail(_) => false,
+  }
+= {
+  let st = UiKit.Tabs.on_key(make_group_tabs(tab), key: key)
+  index_to_tab(st.active)
+}
+
 -- Computes non-negative whole days remaining until scheduled deletion (`86_400_000 ms/day`).
 @complete
 pub fn compute_deletion_banner(

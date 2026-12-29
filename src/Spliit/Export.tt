@@ -122,17 +122,6 @@ fn split_mode_label(
   _ => "Evenly",
 }
 
-fn split_mode_of(
-  s: Text,
-) -> Spliit.Shares.SplitMode
-  uses {}
-= match s {
-  "ByShares" => ByShares,
-  "ByPercentage" => ByPercentage,
-  "ByAmount" => ByAmount,
-  _ => Evenly,
-}
-
 fn find_participant_name(
   parts: Array(Spliit.Store.ParticipantRow),
   pid: Text,
@@ -182,10 +171,7 @@ fn to_share_entries(
   rows: Array(Spliit.Store.ExpensePaidForRow),
 ) -> Array(Spliit.Shares.ShareEntry)
   uses {}
-= {
-  let empty: Array(Spliit.Shares.ShareEntry) = []
-  Array.fold(rows, init: empty, step: fn(acc, r) => Array.push(acc, value: Spliit.Shares.ShareEntry { participant_id: r.participant_id, shares: r.shares }))
-}
+= Array.map(rows, fn(r) => Spliit.Shares.ShareEntry { participant_id: r.participant_id, shares: r.shares })
 
 fn build_csv_row(
   detail: Spliit.Store.ExpenseDetail,
@@ -206,7 +192,7 @@ fn build_csv_row(
     "No"
   }
   let base_cells = [quote_csv_cell(cell: date_str), safe_text_cell(raw: e.title), safe_text_cell(raw: cat_name), quote_csv_cell(cell: format_minor_decimal(amount: e.amount, fraction_digits: fraction_digits)), safe_text_cell(raw: currency), safe_text_cell(raw: paid_by_name), quote_csv_cell(cell: reimb_txt), quote_csv_cell(cell: split_mode_label(s: e.split_mode))]
-  let shares = Spliit.Shares.get_expense_shares(expense_id: Some(e.id), amount: e.amount, split_mode: split_mode_of(s: e.split_mode), paid_for: to_share_entries(rows: detail.paid_for))
+  let shares = Spliit.Shares.get_expense_shares(expense_id: Some(e.id), amount: e.amount, split_mode: Spliit.Store.split_mode_from_text(s: e.split_mode), paid_for: to_share_entries(rows: detail.paid_for))
   let all_cells = Array.fold(
     parts,
     init: base_cells,

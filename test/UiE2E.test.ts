@@ -160,17 +160,21 @@ try {
     };
 
     await waitFor(() => !!window.__spliitSpa && !!document.querySelector("#btn-create-group"), "SPA mount");
+    const homeRoutePath = document.querySelector("#route-path")?.textContent?.trim();
 
     // 1. Create Group ("Weekend Cabin", Alice/Bob/Carol)
     document.querySelector("#btn-create-group").click();
     await waitFor(() => document.querySelector("#group-title")?.textContent?.trim() === "Weekend Cabin", "group created");
     const groupTitle = document.querySelector("#group-title").textContent.trim();
+    const tabBarRole = document.querySelector(".tab-bar")?.getAttribute("role");
+    const expensesRoutePath = document.querySelector("#route-path")?.textContent?.trim();
     const csvHref = document.querySelector("#link-export-csv").getAttribute("href");
     const jsonHref = document.querySelector("#link-export-json").getAttribute("href");
 
     // 2. Open Add Expense -> check live L3 Z3-proved penny-conserving split preview for $100.00 / 3!
     document.querySelector("#btn-open-add-expense").click();
     await waitFor(() => !!document.querySelector("#live-split-preview"), "add expense screen");
+    const addExpenseRoutePath = document.querySelector("#route-path")?.textContent?.trim();
     const previewText = document.querySelector("#live-split-preview").textContent.trim();
 
     // Save Expense ($100.00 Groceries paid by Alice, split evenly among Alice, Bob, Carol)
@@ -182,6 +186,7 @@ try {
     // 3. Balances tab -> verify zero-sum balances & 1-click Reimburse!
     document.querySelector("#tab-balances").click();
     await waitFor(() => document.querySelectorAll("#reimbursement-list li").length === 2, "2 suggested reimbursements");
+    const balancesRoutePath = document.querySelector("#route-path")?.textContent?.trim();
     const reimbBefore = document.querySelectorAll("#reimbursement-list li").length;
     document.querySelector(".btn-reimburse").click();
     await waitFor(() => document.querySelectorAll("#reimbursement-list li").length === 1, "1 reimbursement settled");
@@ -217,6 +222,11 @@ try {
     const deletionBannerAfterRestore = !!document.querySelector("#deletion-banner");
 
     return {
+      homeRoutePath,
+      tabBarRole,
+      expensesRoutePath,
+      addExpenseRoutePath,
+      balancesRoutePath,
       groupTitle,
       csvHref,
       jsonHref,
@@ -233,6 +243,11 @@ try {
     };
   })()`);
 
+  assert.equal(result.homeRoutePath, "/");
+  assert.equal(result.tabBarRole, "tablist");
+  assert.ok(result.expensesRoutePath?.endsWith("/expenses"), `Expected /expenses route, got ${result.expensesRoutePath}`);
+  assert.ok(result.addExpenseRoutePath?.endsWith("/expenses/create"), `Expected /expenses/create route, got ${result.addExpenseRoutePath}`);
+  assert.ok(result.balancesRoutePath?.endsWith("/balances"), `Expected /balances route, got ${result.balancesRoutePath}`);
   assert.equal(result.groupTitle, "Weekend Cabin");
   assert.ok(result.csvHref.endsWith("/expenses/export/csv"));
   assert.ok(result.jsonHref.endsWith("/expenses/export/json"));

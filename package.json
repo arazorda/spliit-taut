@@ -8,7 +8,9 @@
     "fmt:check": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; \"$TAUTC\" fmt --check src",
     "fmt:write": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; \"$TAUTC\" fmt --write src",
     "check": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; \"$TAUTC\" --std-dir \"$STD\" check .",
+    "audit": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; \"$TAUTC\" --std-dir \"$STD\" audit --ci .",
     "verify": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; \"$TAUTC\" --std-dir \"$STD\" verify --ci .",
+    "mutate": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; \"$TAUTC\" --std-dir \"$STD\" mutate-spec --max-mutants 5 src/Spliit/Deletion.tt",
     "build:js": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; rm -rf dist && \"$TAUTC\" --std-dir \"$STD\" build --js --opt --out dist . && cp ../taut/packages/taut-sql-pg/runtime/taut_pg.mjs ../taut/packages/taut-cron/runtime/taut_cron.mjs ../taut/packages/taut-prom/runtime/taut_prom.mjs ../taut/packages/taut-otel/runtime/otel_server.mjs ../taut/std/runtime/_taut_http_server.mjs ../taut/std/runtime/_taut_rpc.mjs dist/",
     "build:spa": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; rm -rf dist-spa && \"$TAUTC\" --std-dir \"$STD\" build --spa --opt --no-sourcemap --out dist-spa .",
     "dev": "bun run server/start.mjs",
@@ -25,6 +27,6 @@
     "test:pg18": "bun run test/LivePg18.test.ts",
     "test:e2e": "bun run test/UiE2E.test.ts",
     "test": "bun run test:taut && bun run test:bun && bun run test:node && bun run test:pg18 && bun run test:e2e",
-    "ci": "bun run fmt:check && bun run check && bun run verify && bun run build:js && bun run build:spa && bun run check:sql && bun run test"
+    "ci": "bun run fmt:check && bun run check && bun run audit && bun run verify && bun run mutate && bun run build:js && bun run build:spa && bun run check:sql && bun run test"
   }
 }

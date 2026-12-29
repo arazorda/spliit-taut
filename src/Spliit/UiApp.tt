@@ -17,6 +17,8 @@ import Core.Outcome
 import Core.Text
 import Spliit.ExportMath
 import Spliit.HttpContract
+import Spliit.Recurrence
+import Spliit.Shares
 import Spliit.SharesMath
 import Spliit.UiApi
 import Spliit.UiMachine
@@ -25,6 +27,7 @@ import Std.Ui.Form
 import Std.Ui.OpKey
 import Std.Ui.Pending
 import Std.Ui.Resource
+import Std.Ui.Router
 import UiKit.Tabs
 
 pub type ClientOp =
@@ -35,21 +38,23 @@ pub type ClientOp =
   | OpRestoreGroup
 
 pub struct State {
-  screen: Spliit.UiMachine.UiScreen,
+  nav: Std.Ui.Router.NavState(Spliit.UiMachine.UiScreen),
   active_tab: Spliit.UiMachine.SpliitTab,
   bundle: Std.Ui.Resource.Resource(Spliit.HttpContract.UiGroupBundle, Text),
   pending: Std.Ui.Pending.Stack(ClientOp),
-  -- Create Group form fields
+  -- Create Group form fields (`DraftField` reset tracking + live values)
+  group_name_draft: Std.Ui.Form.DraftField,
   group_name_input: Text,
   group_currency_input: Text,
   participants_csv: Text,
-  -- Expense Search & Create Expense form fields
-  search_query: Text,
+  -- Expense Search (`ModelField`) & Create Expense form fields (typed ADTs!)
+  search_field: Std.Ui.Form.ModelField(Text),
+  exp_title_draft: Std.Ui.Form.DraftField,
   exp_title: Text,
   exp_amount_cents: Int,
   exp_date_iso: Text,
   exp_paid_by: Text,
-  exp_recurrence: Text,
+  exp_recurrence: Spliit.Recurrence.RecurrenceRule,
   -- Delete confirmation field
   delete_confirm_name: Text,
   status_banner: Text,
@@ -60,6 +65,7 @@ pub type UiMsg =
   | OpenAddExpense
   | CancelAddExpense
   | SelectTab(Spliit.UiMachine.SpliitTab)
+  | TabKeyDown(Text)
   | NextTab
   | EditGroupName(Text)
   | EditGroupCurrency(Text)
@@ -71,7 +77,7 @@ pub type UiMsg =
   | SetExpAmountCents(Int)
   | EditExpDate(Text)
   | SelectPaidBy(Text)
-  | SelectRecurrence(Text)
+  | SelectRecurrence(Spliit.Recurrence.RecurrenceRule)
   | SubmitCreateExpense
   | DeleteExpense(Text)
   | ClickReimburse(Text, Text, Int)
@@ -92,7 +98,7 @@ pub type Cmd =
   | CmdRestoreGroup(Text, Std.Ui.OpKey.OpKey)
 
 fn init_state() -> (State, Array(Cmd))
-= (State { screen: Spliit.UiMachine.UiScreen.HomeScreen, active_tab: Spliit.UiMachine.SpliitTab.ExpensesTab, bundle: Std.Ui.Resource.loading(), pending: Std.Ui.Pending.empty("spliit-tab-1"), group_name_input: "Weekend Cabin", group_currency_input: "$", participants_csv: "Alice,Bob,Carol", search_query: "", exp_title: "Groceries", exp_amount_cents: 10_000, exp_date_iso: "2025-03-15", exp_paid_by: "", exp_recurrence: "NoneRule", delete_confirm_name: "", status_banner: "" }, [])
+= (State { nav: Std.Ui.Router.initial(Spliit.UiMachine.UiScreen.HomeScreen), active_tab: Spliit.UiMachine.SpliitTab.ExpensesTab, bundle: Std.Ui.Resource.loading(), pending: Std.Ui.Pending.empty("spliit-tab-1"), group_name_draft: Std.Ui.Form.init_draft("Weekend Cabin"), group_name_input: "Weekend Cabin", group_currency_input: "$", participants_csv: "Alice,Bob,Carol", search_field: Std.Ui.Form.init_model("", parsed: Core.Option.Option.Some("")), exp_title_draft: Std.Ui.Form.init_draft("Groceries"), exp_title: "Groceries", exp_amount_cents: 10_000, exp_date_iso: "2025-03-15", exp_paid_by: "", exp_recurrence: Spliit.Recurrence.RecurrenceRule.NoneRule, delete_confirm_name: "", status_banner: "" }, [])
 
 fn fmt_money(
   currency: Text,
@@ -125,28 +131,13 @@ fn parse_participant_names(
   raw_csv: Text,
 ) -> Array(Text)
   uses {}
-= {
-  let parts = Text.split(raw_csv, ",")
-  let empty: Array(Text) = []
-  Array.fold(
-    parts,
-    init: empty,
-    step: fn(acc, s) => {
-      let trimmed = Text.trim(s)
-      if Text.is_empty(trimmed) {
-        acc
-      } else {
-        Array.push(acc, value: trimmed)
-      }
-    },
-  )
-}
+= Array.filter(Array.map(Text.split(raw_csv, ","), fn(s) => Text.trim(s)), fn(s) => !Text.is_empty(s))
 
 fn current_group_id(
   s: State,
 ) -> Text
   uses {}
-= match s.screen {
+= match s.nav.displayed {
   Spliit.UiMachine.UiScreen.HomeScreen => "",
   Spliit.UiMachine.UiScreen.GroupScreen { group_id } => group_id,
   Spliit.UiMachine.UiScreen.AddExpenseScreen { group_id } => group_id,
@@ -156,10 +147,7 @@ fn all_participant_ids(
   parts: Array(Spliit.HttpContract.UiParticipant),
 ) -> Array(Text)
   uses {}
-= {
-  let empty: Array(Text) = []
-  Array.fold(parts, init: empty, step: fn(acc, p) => Array.push(acc, value: p.id))
-}
+= Array.map(parts, fn(p) => p.id)
 
 fn first_participant_id(
   parts: Array(Spliit.HttpContract.UiParticipant),
@@ -202,12 +190,29 @@ fn compute_even_preview_text(
   }
 }
 
+fn navigate_to(
+  nav: Std.Ui.Router.NavState(Spliit.UiMachine.UiScreen),
+  next: Spliit.UiMachine.UiScreen,
+) -> Std.Ui.Router.NavState(Spliit.UiMachine.UiScreen)
+  uses {}
+= {
+  let req_nav = Std.Ui.Router.request_nav(nav, target: next)
+  let ok_reply: Std.Ui.Router.NavOutcome(Spliit.UiMachine.UiScreen, Text) = Std.Ui.Router.NavOutcome.Succeeded(next)
+  Std.Ui.Router.settle_nav(req_nav, gen: req_nav.gen, outcome_reply: ok_reply)
+}
+
+fn clamp_amount_minor(
+  cents: Int,
+) -> Int
+  uses {}
+= Int.clamp(cents, -1_000_000_000, 1_000_000_000)
+
 fn on_ui(
   s: State,
   msg: UiMsg,
 ) -> (State, Array(Cmd))
 = match msg {
-  UiMsg.GoHome => (State { ..s, screen: Spliit.UiMachine.UiScreen.HomeScreen, status_banner: "" }, []),
+  UiMsg.GoHome => (State { ..s, nav: navigate_to(nav: s.nav, next: Spliit.UiMachine.UiScreen.HomeScreen), status_banner: "" }, []),
   UiMsg.OpenAddExpense => {
     let gid = current_group_id(s: s)
     let default_payer = match s.bundle {
@@ -219,13 +224,14 @@ fn on_ui(
       Std.Ui.Resource.Resource.Loading => s.exp_paid_by,
       Std.Ui.Resource.Resource.Unavailable(_) => s.exp_paid_by,
     }
-    (State { ..s, screen: Spliit.UiMachine.UiScreen.AddExpenseScreen { group_id: gid }, exp_paid_by: default_payer, status_banner: "" }, [])
+    (State { ..s, nav: navigate_to(nav: s.nav, next: Spliit.UiMachine.UiScreen.AddExpenseScreen { group_id: gid }), exp_paid_by: default_payer, status_banner: "" }, [])
   },
   UiMsg.CancelAddExpense => {
     let gid = current_group_id(s: s)
-    (State { ..s, screen: Spliit.UiMachine.UiScreen.GroupScreen { group_id: gid }, status_banner: "" }, [])
+    (State { ..s, nav: navigate_to(nav: s.nav, next: Spliit.UiMachine.UiScreen.GroupScreen { group_id: gid }), status_banner: "" }, [])
   },
   UiMsg.SelectTab(t) => (State { ..s, active_tab: t, status_banner: "" }, []),
+  UiMsg.TabKeyDown(k) => (State { ..s, active_tab: Spliit.UiMachine.tab_on_key(tab: s.active_tab, key: k) }, []),
   UiMsg.NextTab => (State { ..s, active_tab: Spliit.UiMachine.next_group_tab(s.active_tab) }, []),
   UiMsg.EditGroupName(v) => (State { ..s, group_name_input: v }, []),
   UiMsg.EditGroupCurrency(v) => (State { ..s, group_currency_input: v }, []),
@@ -233,15 +239,15 @@ fn on_ui(
   UiMsg.SubmitCreateGroup => {
     let (next_p, key) = Std.Ui.Pending.add(s.pending, ClientOp.OpCreateGroup)
     let payload = Spliit.HttpContract.CreateGroupPayload { name: s.group_name_input, currency: s.group_currency_input, participant_names: parse_participant_names(raw_csv: s.participants_csv) }
-    (State { ..s, pending: next_p, status_banner: "Creating group..." }, [Cmd.CmdCreateGroup(payload, key)])
+    (State { ..s, pending: next_p, group_name_draft: Std.Ui.Form.reset(s.group_name_draft, next_initial: s.group_name_input), status_banner: "Creating group..." }, [Cmd.CmdCreateGroup(payload, key)])
   },
-  UiMsg.EditSearch(q) => (State { ..s, search_query: q }, []),
+  UiMsg.EditSearch(q) => (State { ..s, search_field: Std.Ui.Form.edit_model(s.search_field, raw: q, parsed: Core.Option.Option.Some(q)) }, []),
   UiMsg.RunSearch => {
     let gid = current_group_id(s: s)
     if Text.is_empty(gid) {
       (s, [])
     } else {
-      (State { ..s, status_banner: "Searching..." }, [Cmd.CmdLoadGroup(gid, s.search_query)])
+      (State { ..s, status_banner: "Searching..." }, [Cmd.CmdLoadGroup(gid, s.search_field.raw)])
     }
   },
   UiMsg.EditExpTitle(v) => (State { ..s, exp_title: v }, []),
@@ -259,8 +265,8 @@ fn on_ui(
         } else {
           s.exp_paid_by
         }
-        let payload = Spliit.HttpContract.CreateExpensePayload { title: s.exp_title, amount: s.exp_amount_cents, paid_by: payer, date_iso: s.exp_date_iso, category_id: 9, split_mode: "Evenly", is_reimbursement: false, recurrence_rule: s.exp_recurrence, paid_for_ids: all_participant_ids(parts: value.participants) }
-        (State { ..s, pending: next_p, status_banner: "Saving expense..." }, [Cmd.CmdCreateExpense(gid, payload, key)])
+        let payload = Spliit.HttpContract.CreateExpensePayload { title: s.exp_title, amount: clamp_amount_minor(cents: s.exp_amount_cents), paid_by: payer, date_iso: s.exp_date_iso, category_id: 9, split_mode: Spliit.Shares.SplitMode.Evenly, is_reimbursement: false, recurrence_rule: s.exp_recurrence, paid_for_ids: all_participant_ids(parts: value.participants) }
+        (State { ..s, pending: next_p, exp_title_draft: Std.Ui.Form.reset(s.exp_title_draft, next_initial: s.exp_title), status_banner: "Saving expense..." }, [Cmd.CmdCreateExpense(gid, payload, key)])
       },
       Std.Ui.Resource.Resource.Loading => (s, []),
       Std.Ui.Resource.Resource.Unavailable(_) => (s, []),
@@ -274,7 +280,7 @@ fn on_ui(
   UiMsg.ClickReimburse(from_id, to_id, amount) => {
     let gid = current_group_id(s: s)
     let (next_p, key) = Std.Ui.Pending.add(s.pending, ClientOp.OpCreateExpense)
-    let payload = Spliit.HttpContract.CreateExpensePayload { title: "Reimbursement", amount: amount, paid_by: from_id, date_iso: s.exp_date_iso, category_id: 1, split_mode: "Evenly", is_reimbursement: true, recurrence_rule: "NoneRule", paid_for_ids: [to_id] }
+    let payload = Spliit.HttpContract.CreateExpensePayload { title: "Reimbursement", amount: clamp_amount_minor(cents: amount), paid_by: from_id, date_iso: s.exp_date_iso, category_id: 1, split_mode: Spliit.Shares.SplitMode.Evenly, is_reimbursement: true, recurrence_rule: Spliit.Recurrence.RecurrenceRule.NoneRule, paid_for_ids: [to_id] }
     (State { ..s, pending: next_p, status_banner: "Recording reimbursement..." }, [Cmd.CmdCreateExpense(gid, payload, key)])
   },
   UiMsg.EditDeleteConfirm(v) => (State { ..s, delete_confirm_name: v }, []),
@@ -306,7 +312,7 @@ fn on_server(
     } else {
       s.exp_paid_by
     }
-    (State { ..s, screen: Spliit.UiMachine.UiScreen.GroupScreen { group_id: b.group_id }, bundle: Std.Ui.Resource.finish_refresh(s.bundle, b), pending: next_p, exp_paid_by: default_payer, status_banner: "" }, [])
+    (State { ..s, nav: navigate_to(nav: s.nav, next: Spliit.UiMachine.UiScreen.GroupScreen { group_id: b.group_id }), bundle: Std.Ui.Resource.finish_refresh(s.bundle, b), pending: next_p, exp_paid_by: default_payer, status_banner: "" }, [])
   },
   ServerMsg.RequestFailed(err, seq) => {
     let next_p = if seq > 0 {
@@ -374,7 +380,7 @@ fn compute_view_screen(
   s: State,
 ) -> ViewScreen
   uses {}
-= match s.screen {
+= match s.nav.displayed {
   Spliit.UiMachine.UiScreen.HomeScreen => ViewScreen.ShowHome,
   Spliit.UiMachine.UiScreen.AddExpenseScreen { .. } => match s.bundle {
     Std.Ui.Resource.Resource.Available { value, .. } => ViewScreen.ShowAddExpense(value),
@@ -394,6 +400,26 @@ fn compute_view_screen(
   },
 }
 
+fn screen_path(
+  screen: Spliit.UiMachine.UiScreen,
+  tab: Spliit.UiMachine.SpliitTab,
+) -> Text
+  uses {}
+= match screen {
+  Spliit.UiMachine.UiScreen.HomeScreen => "/",
+  Spliit.UiMachine.UiScreen.AddExpenseScreen { group_id } => "/groups/" ++ group_id ++ "/expenses/create",
+  Spliit.UiMachine.UiScreen.GroupScreen { group_id } => {
+    let suffix = match tab {
+      Spliit.UiMachine.SpliitTab.ExpensesTab => "expenses",
+      Spliit.UiMachine.SpliitTab.BalancesTab => "balances",
+      Spliit.UiMachine.SpliitTab.StatsTab => "stats",
+      Spliit.UiMachine.SpliitTab.ActivityTab => "activity",
+      Spliit.UiMachine.SpliitTab.SettingsTab => "settings",
+    }
+    "/groups/" ++ group_id ++ "/" ++ suffix
+  },
+}
+
 view app_view(
   s: State,
 ) -> View(UiMsg) content { Flow, Sectioning, Heading, Phrasing, Interactive, Form, Label } = {
@@ -403,6 +429,9 @@ view app_view(
       span(id: "pending-badge") {
         "Pending ops: "
         text(Int.to_text(Std.Ui.Pending.pending_count(s.pending)))
+      }
+      span(id: "route-path") {
+        text(screen_path(screen: s.nav.displayed, tab: s.active_tab))
       }
       span(id: "status-message") {
         text(s.status_banner)
@@ -421,7 +450,7 @@ view app_view(
             label() {
               "Group Name"
             }
-            input(id: "input-group-name", value: s.group_name_input, on_input: UiMsg.EditGroupName)
+            input(id: "input-group-name", default_value: s.group_name_draft.initial, data_reset_rev: s.group_name_draft.reset_rev, on_input: UiMsg.EditGroupName)
             label() {
               "Currency Symbol"
             }
@@ -456,7 +485,7 @@ view app_view(
             label() {
               "Title"
             }
-            input(id: "input-exp-title", value: s.exp_title, on_input: UiMsg.EditExpTitle)
+            input(id: "input-exp-title", default_value: s.exp_title_draft.initial, data_reset_rev: s.exp_title_draft.reset_rev, on_input: UiMsg.EditExpTitle)
             label() {
               "Date (YYYY-MM-DD)"
             }
@@ -495,10 +524,10 @@ view app_view(
               span() {
                 "Recurrence:"
               }
-              button(kind: Button, id: "btn-rec-none", on_click: UiMsg.SelectRecurrence("NoneRule")) {
+              button(kind: Button, id: "btn-rec-none", on_click: UiMsg.SelectRecurrence(Spliit.Recurrence.RecurrenceRule.NoneRule)) {
                 "One-time"
               }
-              button(kind: Button, id: "btn-rec-monthly", on_click: UiMsg.SelectRecurrence("Monthly")) {
+              button(kind: Button, id: "btn-rec-monthly", on_click: UiMsg.SelectRecurrence(Spliit.Recurrence.RecurrenceRule.Monthly)) {
                 "Monthly"
               }
             }
@@ -563,7 +592,7 @@ view app_view(
               }
             }
           }
-          nav(class: "tab-bar") {
+          nav(class: "tab-bar", role: "tablist") {
             button(kind: Button, id: "tab-expenses", class: "tab active", on_click: UiMsg.SelectTab(Spliit.UiMachine.SpliitTab.ExpensesTab)) {
               "Expenses"
             }
@@ -582,7 +611,7 @@ view app_view(
           }
           div(id: "panel-expenses") {
             div(class: "search-row") {
-              input(id: "input-search", value: s.search_query, on_input: UiMsg.EditSearch)
+              input(id: "input-search", value: s.search_field.raw, on_input: UiMsg.EditSearch)
               button(kind: Button, id: "btn-search", on_click: UiMsg.RunSearch) {
                 "Search"
               }
@@ -620,7 +649,7 @@ view app_view(
               "+ Add Expense"
             }
           }
-          nav(class: "tab-bar") {
+          nav(class: "tab-bar", role: "tablist") {
             button(kind: Button, id: "tab-expenses", class: "tab", on_click: UiMsg.SelectTab(Spliit.UiMachine.SpliitTab.ExpensesTab)) {
               "Expenses"
             }
@@ -682,7 +711,7 @@ view app_view(
               text(b.name)
             }
           }
-          nav(class: "tab-bar") {
+          nav(class: "tab-bar", role: "tablist") {
             button(kind: Button, id: "tab-expenses", class: "tab", on_click: UiMsg.SelectTab(Spliit.UiMachine.SpliitTab.ExpensesTab)) {
               "Expenses"
             }
@@ -733,7 +762,7 @@ view app_view(
               text(b.name)
             }
           }
-          nav(class: "tab-bar") {
+          nav(class: "tab-bar", role: "tablist") {
             button(kind: Button, id: "tab-expenses", class: "tab", on_click: UiMsg.SelectTab(Spliit.UiMachine.SpliitTab.ExpensesTab)) {
               "Expenses"
             }
@@ -789,7 +818,7 @@ view app_view(
               }
             }
           }
-          nav(class: "tab-bar") {
+          nav(class: "tab-bar", role: "tablist") {
             button(kind: Button, id: "tab-expenses", class: "tab", on_click: UiMsg.SelectTab(Spliit.UiMachine.SpliitTab.ExpensesTab)) {
               "Expenses"
             }

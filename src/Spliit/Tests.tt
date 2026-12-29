@@ -20,6 +20,9 @@ import Spliit.SharesMath
 import Spliit.Totals
 import Spliit.TotalsMath
 import Spliit.UiMachine
+import TautCron.Lease
+import TautPg.Lexer
+import TautProm.Policy
 
 test "SharesMath: penny-conserving even split of $100.00 among 3" = {
   let parts = Spliit.SharesMath.distribute_amount(amount: 10_000, count: 3)
@@ -83,12 +86,43 @@ test "Balances: zero-sum group balances and minimal reimbursement settlement" = 
   sum == 0 && Array.len(reimbs) == 2
 }
 
-test "UiMachine: 5-tab bijection, wrap-around, and deletion banner math" = {
+test "UiMachine: 5-tab bijection, ARIA keyboard nav, wrap-around, and deletion banner math" = {
   let next = Spliit.UiMachine.next_group_tab(Spliit.UiMachine.SpliitTab.SettingsTab)
+  let right = Spliit.UiMachine.tab_on_key(tab: Spliit.UiMachine.SpliitTab.ExpensesTab, key: "ArrowRight")
+  let left_wrap = Spliit.UiMachine.tab_on_key(tab: Spliit.UiMachine.SpliitTab.ExpensesTab, key: "ArrowLeft")
+  let end_tab = Spliit.UiMachine.tab_on_key(tab: Spliit.UiMachine.SpliitTab.ExpensesTab, key: "End")
+  let home_tab = Spliit.UiMachine.tab_on_key(tab: Spliit.UiMachine.SpliitTab.SettingsTab, key: "Home")
   let b = Spliit.UiMachine.compute_deletion_banner(delete_at_ms: 86_400_000 * 30, now_ms: 0)
   let banner_ok = match b {
     Spliit.UiMachine.DeletionBanner.BannerNone => false,
     Spliit.UiMachine.DeletionBanner.BannerScheduled { days_remaining } => days_remaining == 30,
   }
-  Spliit.UiMachine.tab_to_index(next) == 0 && banner_ok
+  Spliit.UiMachine.tab_to_index(next) == 0 && Spliit.UiMachine.tab_to_index(right) == 1 && Spliit.UiMachine.tab_to_index(left_wrap) == 4 && Spliit.UiMachine.tab_to_index(end_tab) == 4 && Spliit.UiMachine.tab_to_index(home_tab) == 0 && banner_ok
+}
+
+test "TautCron.Lease: 2-node fencing token acquisition enforces mutual exclusion" = {
+  let empty = TautCron.Lease.empty_lease(job_id: "spliit.groups.purge")
+  let first = TautCron.Lease.acquire_lease(lease: empty, node_id: "replica-a", now_ms: 1_000, ttl_ms: 30_000)
+  match first {
+    TautCron.Lease.LeaseAcquireOutcome.HeldByOther { .. } => false,
+    TautCron.Lease.LeaseAcquireOutcome.Acquired { lease: held, token: tok1 } => {
+      let second = TautCron.Lease.acquire_lease(lease: held, node_id: "replica-b", now_ms: 5_000, ttl_ms: 30_000)
+      let blocked = match second {
+        TautCron.Lease.LeaseAcquireOutcome.HeldByOther { current_holder, .. } => current_holder == "replica-a",
+        TautCron.Lease.LeaseAcquireOutcome.Acquired { .. } => false,
+      }
+      tok1 == 1 && blocked && TautCron.Lease.mutual_exclusion_holds(lease: held, node_a: "replica-a", node_b: "replica-b", now_ms: 5_000)
+    },
+  }
+}
+
+test "TautPg.Lexer: read-only SQL gate allows SELECT and blocks DELETE/pg_advisory_lock" = TautPg.Lexer.is_valid_read_statement_lead(lead: TautPg.Lexer.classify_lead_keyword(kw0: "select"), kw1: "", saw_select_or_values: true) && TautPg.Lexer.is_banned_pg_read_keyword(lower_tok: "delete") && TautPg.Lexer.is_banned_pg_read_function(lower_tok: "pg_advisory_lock")
+
+test "TautProm.Policy: default metrics config fails closed with DenyDisabled" = {
+  let cfg = TautProm.Policy.default_config()
+  let d = TautProm.Policy.authorize_scrape(cfg: cfg, method: "GET", path: "/metrics", has_valid_bearer: false, request_port: 8080)
+  match d {
+    TautProm.Policy.ScrapeGateDecision.DenyDisabled => true,
+    TautProm.Policy.ScrapeGateDecision.AllowScrape | TautProm.Policy.ScrapeGateDecision.DenyMethod | TautProm.Policy.ScrapeGateDecision.DenyPath | TautProm.Policy.ScrapeGateDecision.DenyUnauthorized | TautProm.Policy.ScrapeGateDecision.DenyWrongPort => false,
+  }
 }

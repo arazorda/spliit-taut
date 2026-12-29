@@ -157,24 +157,6 @@ pub export fn http_status_for_error_kind(
 -- Additional Core Spliit Procedures (#2 `groups.list`, #15 `balances.forUser`,
 -- #18 `stats.monthExpenses`, #19 `stats.categoryExpenses`, Readiness Probe)
 -- ---------------------------------------------------------------------------
-fn run_store_to_outcome(
-  body: fn() -> a fails Spliit.Store.StoreError uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock, ..e },
-) -> Outcome(a, Spliit.Store.StoreError)
-  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock, ..e }
-= try {
-  Ok(body().await?)
-} catch {
-  Spliit.Store.StoreError.Validation(e) => Fail(Spliit.Store.StoreError.Validation(e)),
-  Spliit.Store.StoreError.Deletion(e) => Fail(Spliit.Store.StoreError.Deletion(e)),
-  Spliit.Store.StoreError.GroupNotFound => Fail(Spliit.Store.StoreError.GroupNotFound),
-  Spliit.Store.StoreError.ExpenseNotFound => Fail(Spliit.Store.StoreError.ExpenseNotFound),
-  Spliit.Store.StoreError.InvalidParticipant(p) => Fail(Spliit.Store.StoreError.InvalidParticipant(p)),
-  Spliit.Store.StoreError.ParticipantInUse(p) => Fail(Spliit.Store.StoreError.ParticipantInUse(p)),
-  Spliit.Store.StoreError.CommitUncertain => Fail(Spliit.Store.StoreError.CommitUncertain),
-  Spliit.Store.StoreError.SqlFailure(m) => Fail(Spliit.Store.StoreError.SqlFailure(m)),
-  Spliit.Store.StoreError.RandomFailure => Fail(Spliit.Store.StoreError.RandomFailure),
-}
-
 fn with_api_driver(
   use_live: Bool,
   key_or_adapter: Text,
@@ -189,9 +171,9 @@ fn with_api_driver(
     fn() => {
       let inner = try {
         if use_live {
-          TautPg.Driver.with_live_pg(adapter_name: key_or_adapter, body: fn() => run_store_to_outcome(body: body).await).await?
+          TautPg.Driver.with_live_pg(adapter_name: key_or_adapter, body: fn() => Spliit.Store.run_store_to_outcome(body: body).await).await?
         } else {
-          TautPg.Driver.with_sim_pg(key: key_or_adapter, body: fn() => run_store_to_outcome(body: body).await).await?
+          TautPg.Driver.with_sim_pg(key: key_or_adapter, body: fn() => Spliit.Store.run_store_to_outcome(body: body).await).await?
         }
       } catch {
         Std.Sql.SqlError.ReadOnlyViolation(m) => fail Spliit.Store.StoreError.SqlFailure(m),
@@ -233,21 +215,11 @@ fn fetch_groups_loop(
   fetch_groups_loop(ids: ids, idx: idx + 1, acc: next_acc).await?
 }
 
-fn pad2_text(
-  n: Int,
-) -> Text
-  uses {}
-= if n < 10 {
-  Text.join(["0", Int.to_text(n)], "")
-} else {
-  Int.to_text(n)
-}
-
 fn expense_month_key(
   e: Spliit.Store.ExpenseRow,
 ) -> Text
   uses {}
-= Text.join([Int.to_text(e.expense_year), "-", pad2_text(n: e.expense_month)], "")
+= Int.to_text(e.expense_year) ++ "-" ++ Spliit.Store.pad2(n: e.expense_month)
 
 -- Readiness probe executing a real read-only `SELECT 1 AS ok` against PostgreSQL
 -- plus verifying L3 `Otel.Server.default_config` invariants.
@@ -322,16 +294,7 @@ pub export fn api_get_balances_for_user(
         acc
       },
     )
-    let empty_r: Array(Spliit.Balances.Reimbursement) = []
-    let user_reimbs = Array.fold(
-      view.reimbursements,
-      init: empty_r,
-      step: fn(acc, r) => if r.from == participant_id || r.to == participant_id {
-        Array.push(acc, value: r)
-      } else {
-        acc
-      },
-    )
+    let user_reimbs = Array.filter(view.reimbursements, fn(r) => r.from == participant_id || r.to == participant_id)
     UserBalancesView { participant_id: participant_id, balance: user_bal, reimbursements: user_reimbs }
   },
 ).await?
@@ -350,16 +313,7 @@ pub export fn api_get_month_expenses(
   key_or_adapter: key_or_adapter,
   body: fn() => {
     let all = Spliit.Store.list_expenses(group_id: group_id, search_opt: None, limit_opt: None, offset_opt: None).await?
-    let empty: Array(Spliit.Store.ExpenseDetail) = []
-    let matched = Array.fold(
-      all,
-      init: empty,
-      step: fn(acc, d) => if d.expense.is_reimbursement == 0 && expense_month_key(e: d.expense) == month_key {
-        Array.push(acc, value: d)
-      } else {
-        acc
-      },
-    )
+    let matched = Array.filter(all, fn(d) => d.expense.is_reimbursement == 0 && expense_month_key(e: d.expense) == month_key)
     let total = Array.fold(matched, init: 0, step: fn(acc, d) => acc + d.expense.amount)
     DrilldownExpensesView { expenses: matched, total_amount: total, count: Array.len(matched) }
   },
@@ -379,16 +333,7 @@ pub export fn api_get_category_expenses(
   key_or_adapter: key_or_adapter,
   body: fn() => {
     let all = Spliit.Store.list_expenses(group_id: group_id, search_opt: None, limit_opt: None, offset_opt: None).await?
-    let empty: Array(Spliit.Store.ExpenseDetail) = []
-    let matched = Array.fold(
-      all,
-      init: empty,
-      step: fn(acc, d) => if d.expense.is_reimbursement == 0 && d.expense.category_id == category_id {
-        Array.push(acc, value: d)
-      } else {
-        acc
-      },
-    )
+    let matched = Array.filter(all, fn(d) => d.expense.is_reimbursement == 0 && d.expense.category_id == category_id)
     let total = Array.fold(matched, init: 0, step: fn(acc, d) => acc + d.expense.amount)
     DrilldownExpensesView { expenses: matched, total_amount: total, count: Array.len(matched) }
   },
