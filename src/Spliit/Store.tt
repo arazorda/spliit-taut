@@ -1,0 +1,1206 @@
+-- Spliit in Taut — Spliit.Store (Milestone 2)
+-- Full transactional PostgreSQL repository & domain service layer (`realm server`,
+-- `level L1`) over `Std.SqlAsync.AsyncDb`, backed by L3-proved `Spliit.Schemas`,
+-- `Spliit.Deletion`, `Spliit.Recurrence`, `Spliit.SharesMath`, and `Spliit.TotalsMath`.
+--
+-- Key safety upgrades over upstream `src/lib/api.ts`:
+--   1. Every write + activity log + recurring link runs inside 1 pinned-connection
+--      `SqlAsync.transaction` (zero orphaned activity rows on failed writes).
+--   2. Explicit 3-way `CommitOutcome` (`Committed | RolledBack | CommitUnknown`) —
+--      mid-COMMIT socket drops surface `StoreError.CommitUncertain` instead of blind replay.
+--   3. Every input passes L3 `Spliit.Schemas` / `Spliit.Deletion` validation before SQL.
+--   4. Zero SQL string interpolation (`StaticText` + `SqlParam` + `SqlAsync.when`).
+module Spliit.Store
+level L1
+realm server
+
+import Core.Array
+import Core.Int
+import Core.Option
+import Core.Outcome
+import Core.Text
+import Core.Time
+import Spliit.Balances
+import Spliit.Deletion
+import Spliit.Recurrence
+import Spliit.Schemas
+import Spliit.Shares
+import Spliit.Totals
+import Spliit.TotalsMath
+import Std.Clock
+import Std.Random
+import Std.Sql
+import Std.SqlAsync
+
+pub error StoreError =
+  | Validation(Spliit.Schemas.SchemaError)
+  | Deletion(Spliit.Deletion.DeletionError)
+  | GroupNotFound
+  | ExpenseNotFound
+  | InvalidParticipant(Text)
+  | ParticipantInUse(Text)
+  | CommitUncertain
+  | SqlFailure(Text)
+  | RandomFailure
+
+-- ---------------------------------------------------------------------------
+-- SQL Row DTOs (decoded via lossless `<Row>.schema`)
+-- ---------------------------------------------------------------------------
+pub struct CategoryRow {
+  id: Int,
+  grouping: Text,
+  name: Text,
+}
+
+pub struct GroupRow {
+  id: Text,
+  name: Text,
+  information: Option(Text),
+  currency: Text,
+  currency_code: Option(Text),
+  created_at_ms: Int,
+  delete_at_ms: Option(Int),
+}
+
+pub struct ParticipantRow {
+  id: Text,
+  group_id: Text,
+  name: Text,
+}
+
+pub struct ExpenseRow {
+  id: Text,
+  group_id: Text,
+  expense_year: Int,
+  expense_month: Int,
+  expense_day: Int,
+  title: Text,
+  category_id: Int,
+  amount: Int,
+  original_amount: Option(Int),
+  original_currency: Option(Text),
+  conversion_rate_micros: Option(Int),
+  paid_by_id: Text,
+  is_reimbursement: Int,
+  split_mode: Text,
+  created_at_ms: Int,
+  notes: Option(Text),
+  recurrence_rule: Text,
+}
+
+pub struct ExpensePaidForRow {
+  expense_id: Text,
+  participant_id: Text,
+  shares: Int,
+}
+
+pub struct RecurringLinkRow {
+  id: Text,
+  group_id: Text,
+  current_frame_expense_id: Text,
+  next_expense_created_at_ms: Option(Int),
+  next_expense_year: Int,
+  next_expense_month: Int,
+  next_expense_day: Int,
+  anchor_day: Option(Int),
+}
+
+pub struct ActivityRow {
+  id: Text,
+  group_id: Text,
+  time_ms: Int,
+  activity_type: Text,
+  participant_id: Option(Text),
+  expense_id: Option(Text),
+  data: Option(Text),
+}
+
+struct IdRow {
+  id: Text,
+}
+
+struct CountRow {
+  cnt: Int,
+}
+
+-- ---------------------------------------------------------------------------
+-- Composite API Return Models
+-- ---------------------------------------------------------------------------
+pub struct GroupWithParticipants {
+  group: GroupRow,
+  participants: Array(ParticipantRow),
+}
+
+pub struct ExpenseDetail {
+  expense: ExpenseRow,
+  paid_for: Array(ExpensePaidForRow),
+  recurring_link: Option(RecurringLinkRow),
+}
+
+pub struct GroupBalancesView {
+  balances: Array(Spliit.Balances.BalanceEntry),
+  reimbursements: Array(Spliit.Balances.Reimbursement),
+}
+
+pub struct GroupStatsOverview {
+  total_group_spending: Int,
+  active_user_paid_for: Int,
+  active_user_share: Int,
+  summary: Spliit.Totals.SpendingSummary,
+  by_category: Array(Spliit.Totals.CategorySpending),
+  by_participant: Array(Spliit.Totals.ParticipantSpending),
+  over_time: Array(Spliit.Totals.MonthlySpending),
+  recurring: Spliit.Totals.RecurringSpending,
+}
+
+pub struct MaterializeResult {
+  created_expense_ids: Array(Text),
+}
+
+pub struct PurgeGroupsResult {
+  purged_group_ids: Array(Text),
+}
+
+-- ---------------------------------------------------------------------------
+-- Helpers: Error Mapping, Enum Codecs, Param Builders, Atomic TX Unwrapping
+-- ---------------------------------------------------------------------------
+pub fn sql_err_to_text(
+  err: Std.Sql.SqlError,
+) -> Text
+  uses {}
+= match err {
+  ReadOnlyViolation(m) => m,
+  SyntaxError(m) => m,
+  ConstraintViolation(m) => m,
+  Decode(m) => m,
+  NotFound => "NotFound",
+  MultipleRows(_) => "MultipleRows",
+  TransactionError(m) => m,
+  MigrationTampered(_, m) => m,
+  MigrationMissing(_, m) => m,
+  MigrationError(m) => m,
+  DriverError(m) => m,
+}
+
+fn opt_text_param(
+  v: Option(Text),
+) -> Std.Sql.SqlParam
+  uses {}
+= match v {
+  None => Std.Sql.SqlParam.Null,
+  Some(s) => Std.Sql.SqlParam.Text(s),
+}
+
+fn opt_int_param(
+  v: Option(Int),
+) -> Std.Sql.SqlParam
+  uses {}
+= match v {
+  None => Std.Sql.SqlParam.Null,
+  Some(n) => Std.Sql.SqlParam.Int(n),
+}
+
+fn split_mode_to_text(
+  m: Spliit.Shares.SplitMode,
+) -> Text
+  uses {}
+= match m {
+  Evenly => "Evenly",
+  ByShares => "ByShares",
+  ByPercentage => "ByPercentage",
+  ByAmount => "ByAmount",
+}
+
+fn split_mode_from_text(
+  s: Text,
+) -> Spliit.Shares.SplitMode
+  uses {}
+= if s == "ByShares" {
+  ByShares
+} else if s == "ByPercentage" {
+  ByPercentage
+} else if s == "ByAmount" {
+  ByAmount
+} else {
+  Evenly
+}
+
+fn recurrence_rule_to_text(
+  r: Spliit.Recurrence.RecurrenceRule,
+) -> Text
+  uses {}
+= match r {
+  NoneRule => "NoneRule",
+  Daily => "Daily",
+  Weekly => "Weekly",
+  Monthly => "Monthly",
+  Yearly => "Yearly",
+}
+
+fn recurrence_rule_from_text(
+  s: Text,
+) -> Spliit.Recurrence.RecurrenceRule
+  uses {}
+= if s == "Daily" {
+  Daily
+} else if s == "Weekly" {
+  Weekly
+} else if s == "Monthly" {
+  Monthly
+} else if s == "Yearly" {
+  Yearly
+} else {
+  NoneRule
+}
+
+fn is_recurring_rule(
+  rule: Spliit.Recurrence.RecurrenceRule,
+) -> Bool
+  uses {}
+= match rule {
+  NoneRule => false,
+  Daily => true,
+  Weekly => true,
+  Monthly => true,
+  Yearly => true,
+}
+
+fn uuid_v4_outcome() -> Outcome(Text, StoreError)
+  uses { Std.Random.Random }
+= try {
+  Ok(Std.Random.uuid_v4()?)
+} catch {
+  Std.Random.RandomError.InvalidLength => Fail(RandomFailure),
+  Std.Random.RandomError.InvalidRange => Fail(RandomFailure),
+}
+
+fn next_id() -> Text
+  fails StoreError
+  uses { Std.Random.Random }
+= match uuid_v4_outcome() {
+  Ok(id) => id,
+  Fail(e) => fail e,
+}
+
+fn now_epoch_ms() -> Int
+  uses { Std.Clock.Clock }
+= Core.Time.instant_to_ms(t: Std.Clock.Clock.now())
+
+pub fn run_sql_async(
+  body: fn() -> a fails Std.Sql.SqlError uses { Std.SqlAsync.AsyncDb, Async, ..e },
+) -> a
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Async, ..e }
+= try {
+  body().await?
+} catch {
+  Std.Sql.SqlError.ReadOnlyViolation(m) => fail SqlFailure(m),
+  Std.Sql.SqlError.SyntaxError(m) => fail SqlFailure(m),
+  Std.Sql.SqlError.ConstraintViolation(m) => fail SqlFailure(m),
+  Std.Sql.SqlError.Decode(m) => fail SqlFailure(m),
+  Std.Sql.SqlError.NotFound => fail SqlFailure("NotFound"),
+  Std.Sql.SqlError.MultipleRows(_) => fail SqlFailure("MultipleRows"),
+  Std.Sql.SqlError.TransactionError(m) => fail SqlFailure(m),
+  Std.Sql.SqlError.MigrationTampered(_, m) => fail SqlFailure(m),
+  Std.Sql.SqlError.MigrationMissing(_, m) => fail SqlFailure(m),
+  Std.Sql.SqlError.MigrationError(m) => fail SqlFailure(m),
+  Std.Sql.SqlError.DriverError(m) => fail SqlFailure(m),
+}
+
+fn run_write_tx(
+  body: fn(Std.SqlAsync.AsyncTx(Std.SqlAsync.AsyncTxScope)) -> Outcome(a, StoreError) fails Std.Sql.SqlError uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock },
+) -> a
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock }
+= {
+  let out = run_sql_async(body: fn() => Std.SqlAsync.transaction(body: body).await?).await?
+  match out {
+    Committed(v) => v,
+    RolledBack(e) => fail e,
+    CommitUnknown => fail CommitUncertain,
+  }
+}
+
+fn log_activity_tx(
+  tx: Std.SqlAsync.AsyncTx(Std.SqlAsync.AsyncTxScope),
+  group_id: Text,
+  time_ms: Int,
+  activity_type: Text,
+  participant_id: Option(Text),
+  expense_id: Option(Text),
+  data: Option(Text),
+) -> Outcome(Unit, StoreError)
+  fails Std.Sql.SqlError
+  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random }
+= match uuid_v4_outcome() {
+  Fail(e) => Fail(e),
+  Ok(act_id) => {
+    let _ = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "INSERT INTO spliit_activity (id, group_id, time_ms, activity_type, participant_id, expense_id, data) VALUES (?, ?, ?, ?, ?, ?, ?)", params: [Std.Sql.SqlParam.Text(act_id), Std.Sql.SqlParam.Text(group_id), Std.Sql.SqlParam.Int(time_ms), Std.Sql.SqlParam.Text(activity_type), opt_text_param(v: participant_id), opt_text_param(v: expense_id), opt_text_param(v: data)])).await?
+    Ok(())
+  },
+}
+
+-- ---------------------------------------------------------------------------
+-- Categories
+-- ---------------------------------------------------------------------------
+pub fn list_categories() -> Array(CategoryRow)
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Async }
+= run_sql_async(body: fn() => Std.SqlAsync.all(q: Std.SqlAsync.read(sql: "SELECT id, grouping, name FROM spliit_category ORDER BY id ASC", params: []), row: CategoryRow.schema).await?).await?
+
+-- ---------------------------------------------------------------------------
+-- Groups (Create, Get, Update, Schedule Deletion, Restore)
+-- ---------------------------------------------------------------------------
+fn insert_group_participants_tx(
+  tx: Std.SqlAsync.AsyncTx(Std.SqlAsync.AsyncTxScope),
+  group_id: Text,
+  items: Array(Spliit.Schemas.GroupParticipantInput),
+  idx: Int,
+  acc: Array(ParticipantRow),
+) -> Outcome(Array(ParticipantRow), StoreError)
+  fails Std.Sql.SqlError
+  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random }
+= if idx >= Array.len(items) {
+  Ok(acc)
+} else {
+  let item = Array.get(items, idx)
+  let pid_res = match item.id {
+    Some(existing_id) => if Text.is_empty(existing_id) {
+      uuid_v4_outcome()
+    } else {
+      Ok(existing_id)
+    },
+    None => uuid_v4_outcome(),
+  }
+  match pid_res {
+    Fail(e) => Fail(e),
+    Ok(pid) => {
+      let _ = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "INSERT INTO spliit_participant (id, group_id, name) VALUES (?, ?, ?)", params: [Std.Sql.SqlParam.Text(pid), Std.Sql.SqlParam.Text(group_id), Std.Sql.SqlParam.Text(item.name)])).await?
+      let row = ParticipantRow { id: pid, group_id: group_id, name: item.name }
+      insert_group_participants_tx(tx: tx, group_id: group_id, items: items, idx: idx + 1, acc: Array.push(acc, value: row)).await?
+    },
+  }
+}
+
+pub fn create_group(
+  input: Spliit.Schemas.GroupFormInput,
+) -> GroupWithParticipants
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock }
+= {
+  let validated = match Core.Outcome.attempt(fn() => Spliit.Schemas.validate_group_form(input: input)?) {
+    Ok(v) => v,
+    Fail(e) => fail Validation(e),
+  }
+  let group_id = next_id()?
+  let created_ms = now_epoch_ms()
+  run_write_tx(
+    body: fn(tx) => {
+      let _ = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "INSERT INTO spliit_group (id, name, information, currency, currency_code, created_at_ms, delete_at_ms) VALUES (?, ?, ?, ?, ?, ?, NULL)", params: [Std.Sql.SqlParam.Text(group_id), Std.Sql.SqlParam.Text(validated.name), opt_text_param(v: validated.information), Std.Sql.SqlParam.Text(validated.currency), opt_text_param(v: validated.currency_code), Std.Sql.SqlParam.Int(created_ms)])).await?
+      match insert_group_participants_tx(tx: tx, group_id: group_id, items: validated.participants, idx: 0, acc: []).await? {
+        Fail(e) => Fail(e),
+        Ok(parts) => {
+          let grp = GroupRow { id: group_id, name: validated.name, information: validated.information, currency: validated.currency, currency_code: validated.currency_code, created_at_ms: created_ms, delete_at_ms: None }
+          Ok(GroupWithParticipants { group: grp, participants: parts })
+        },
+      }
+    },
+  ).await?
+}
+
+pub fn get_group(
+  group_id: Text,
+) -> Option(GroupWithParticipants)
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Async }
+= run_sql_async(
+  body: fn() => {
+    let maybe_g = Std.SqlAsync.maybe_one(q: Std.SqlAsync.read(sql: "SELECT id, name, information, currency, currency_code, created_at_ms, delete_at_ms FROM spliit_group WHERE id = ?", params: [Std.Sql.SqlParam.Text(group_id)]), row: GroupRow.schema).await?
+    match maybe_g {
+      None => None,
+      Some(g) => {
+        let parts = Std.SqlAsync.all(q: Std.SqlAsync.read(sql: "SELECT id, group_id, name FROM spliit_participant WHERE group_id = ? ORDER BY name ASC, id ASC", params: [Std.Sql.SqlParam.Text(group_id)]), row: ParticipantRow.schema).await?
+        Some(GroupWithParticipants { group: g, participants: parts })
+      },
+    }
+  },
+).await?
+
+fn has_participant_id(
+  parts: Array(ParticipantRow),
+  pid: Text,
+) -> Bool
+  uses {}
+= Array.fold(parts, init: false, step: fn(acc, p) => acc || p.id == pid)
+
+fn has_input_participant_id(
+  items: Array(Spliit.Schemas.GroupParticipantInput),
+  pid: Text,
+) -> Bool
+  uses {}
+= Array.fold(
+  items,
+  init: false,
+  step: fn(acc, item) => acc || match item.id {
+    None => false,
+    Some(id) => id == pid,
+  },
+)
+
+fn check_removed_participants_tx(
+  tx: Std.SqlAsync.AsyncTx(Std.SqlAsync.AsyncTxScope),
+  group_id: Text,
+  existing: Array(ParticipantRow),
+  incoming: Array(Spliit.Schemas.GroupParticipantInput),
+  idx: Int,
+) -> Outcome(Unit, StoreError)
+  fails Std.Sql.SqlError
+  uses { Std.SqlAsync.AsyncDb, Write, Async }
+= if idx >= Array.len(existing) {
+  Ok(())
+} else {
+  let cur = Array.get(existing, idx)
+  if has_input_participant_id(items: incoming, pid: cur.id) {
+    check_removed_participants_tx(tx: tx, group_id: group_id, existing: existing, incoming: incoming, idx: idx + 1).await?
+  } else {
+    let paid_by_cnt = Std.SqlAsync.tx_one(tx: tx, q: Std.SqlAsync.read(sql: "SELECT COUNT(*) AS cnt FROM spliit_expense WHERE group_id = ? AND paid_by_id = ?", params: [Std.Sql.SqlParam.Text(group_id), Std.Sql.SqlParam.Text(cur.id)]), row: CountRow.schema).await?
+    let paid_for_cnt = Std.SqlAsync.tx_one(tx: tx, q: Std.SqlAsync.read(sql: "SELECT COUNT(*) AS cnt FROM spliit_expense_paid_for WHERE participant_id = ?", params: [Std.Sql.SqlParam.Text(cur.id)]), row: CountRow.schema).await?
+    if paid_by_cnt.cnt > 0 || paid_for_cnt.cnt > 0 {
+      Fail(ParticipantInUse(cur.id))
+    } else {
+      let _ = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "DELETE FROM spliit_participant WHERE id = ? AND group_id = ?", params: [Std.Sql.SqlParam.Text(cur.id), Std.Sql.SqlParam.Text(group_id)])).await?
+      check_removed_participants_tx(tx: tx, group_id: group_id, existing: existing, incoming: incoming, idx: idx + 1).await?
+    }
+  }
+}
+
+fn upsert_participants_tx(
+  tx: Std.SqlAsync.AsyncTx(Std.SqlAsync.AsyncTxScope),
+  group_id: Text,
+  existing: Array(ParticipantRow),
+  incoming: Array(Spliit.Schemas.GroupParticipantInput),
+  idx: Int,
+) -> Outcome(Unit, StoreError)
+  fails Std.Sql.SqlError
+  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random }
+= if idx >= Array.len(incoming) {
+  Ok(())
+} else {
+  let item = Array.get(incoming, idx)
+  let is_existing = match item.id {
+    None => false,
+    Some(id) => has_participant_id(parts: existing, pid: id),
+  }
+  if is_existing {
+    let pid = match item.id {
+      Some(id) => id,
+      None => "",
+    }
+    let _ = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "UPDATE spliit_participant SET name = ? WHERE id = ? AND group_id = ?", params: [Std.Sql.SqlParam.Text(item.name), Std.Sql.SqlParam.Text(pid), Std.Sql.SqlParam.Text(group_id)])).await?
+    upsert_participants_tx(tx: tx, group_id: group_id, existing: existing, incoming: incoming, idx: idx + 1).await?
+  } else {
+    let pid_res = match item.id {
+      Some(id) => if Text.is_empty(id) {
+        uuid_v4_outcome()
+      } else {
+        Ok(id)
+      },
+      None => uuid_v4_outcome(),
+    }
+    match pid_res {
+      Fail(e) => Fail(e),
+      Ok(pid) => {
+        let _ = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "INSERT INTO spliit_participant (id, group_id, name) VALUES (?, ?, ?)", params: [Std.Sql.SqlParam.Text(pid), Std.Sql.SqlParam.Text(group_id), Std.Sql.SqlParam.Text(item.name)])).await?
+        upsert_participants_tx(tx: tx, group_id: group_id, existing: existing, incoming: incoming, idx: idx + 1).await?
+      },
+    }
+  }
+}
+
+pub fn update_group(
+  group_id: Text,
+  input: Spliit.Schemas.GroupFormInput,
+  actor_id: Option(Text),
+) -> GroupWithParticipants
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock }
+= {
+  let validated = match Core.Outcome.attempt(fn() => Spliit.Schemas.validate_group_form(input: input)?) {
+    Ok(v) => v,
+    Fail(e) => fail Validation(e),
+  }
+  let now_ms = now_epoch_ms()
+  run_write_tx(
+    body: fn(tx) => {
+      let maybe_g = Std.SqlAsync.tx_maybe_one(tx: tx, q: Std.SqlAsync.read(sql: "SELECT id, name, information, currency, currency_code, created_at_ms, delete_at_ms FROM spliit_group WHERE id = ?", params: [Std.Sql.SqlParam.Text(group_id)]), row: GroupRow.schema).await?
+      match maybe_g {
+        None => Fail(GroupNotFound),
+        Some(existing_g) => {
+          let existing_parts = Std.SqlAsync.tx_all(tx: tx, q: Std.SqlAsync.read(sql: "SELECT id, group_id, name FROM spliit_participant WHERE group_id = ?", params: [Std.Sql.SqlParam.Text(group_id)]), row: ParticipantRow.schema).await?
+          match check_removed_participants_tx(tx: tx, group_id: group_id, existing: existing_parts, incoming: validated.participants, idx: 0).await? {
+            Fail(e) => Fail(e),
+            Ok(_) => {
+              let _ = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "UPDATE spliit_group SET name = ?, information = ?, currency = ?, currency_code = ? WHERE id = ?", params: [Std.Sql.SqlParam.Text(validated.name), opt_text_param(v: validated.information), Std.Sql.SqlParam.Text(validated.currency), opt_text_param(v: validated.currency_code), Std.Sql.SqlParam.Text(group_id)])).await?
+              match upsert_participants_tx(tx: tx, group_id: group_id, existing: existing_parts, incoming: validated.participants, idx: 0).await? {
+                Fail(e) => Fail(e),
+                Ok(_) => match log_activity_tx(tx: tx, group_id: group_id, time_ms: now_ms, activity_type: "UPDATE_GROUP", participant_id: actor_id, expense_id: None, data: Some(validated.name)).await? {
+                  Fail(e) => Fail(e),
+                  Ok(_) => {
+                    let updated_parts = Std.SqlAsync.tx_all(tx: tx, q: Std.SqlAsync.read(sql: "SELECT id, group_id, name FROM spliit_participant WHERE group_id = ? ORDER BY name ASC, id ASC", params: [Std.Sql.SqlParam.Text(group_id)]), row: ParticipantRow.schema).await?
+                    let updated_g = GroupRow { id: existing_g.id, name: validated.name, information: validated.information, currency: validated.currency, currency_code: validated.currency_code, created_at_ms: existing_g.created_at_ms, delete_at_ms: existing_g.delete_at_ms }
+                    Ok(GroupWithParticipants { group: updated_g, participants: updated_parts })
+                  },
+                },
+              }
+            },
+          }
+        },
+      }
+    },
+  ).await?
+}
+
+fn deletion_state_of(
+  delete_at_ms: Option(Int),
+) -> Spliit.Deletion.DeletionState
+  uses {}
+= match delete_at_ms {
+  None => Active,
+  Some(ts) => Scheduled { delete_at_ms: Spliit.Deletion.EpochMs.from_int(ts) },
+}
+
+-- Schedules a group for deletion using L3 `Spliit.Deletion.schedule_deletion` + atomic CAS UPDATE.
+pub fn schedule_group_deletion(
+  group_id: Text,
+  provided_name: Text,
+  actor_id: Option(Text),
+) -> Int
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock }
+= {
+  let now_ms = now_epoch_ms()
+  let now_dom = Spliit.Deletion.EpochMs.from_int(now_ms)
+  run_write_tx(
+    body: fn(tx) => {
+      let maybe_g = Std.SqlAsync.tx_maybe_one(tx: tx, q: Std.SqlAsync.read(sql: "SELECT id, name, information, currency, currency_code, created_at_ms, delete_at_ms FROM spliit_group WHERE id = ?", params: [Std.Sql.SqlParam.Text(group_id)]), row: GroupRow.schema).await?
+      match maybe_g {
+        None => Fail(GroupNotFound),
+        Some(g) => {
+          let cur_state = deletion_state_of(delete_at_ms: g.delete_at_ms)
+          match Core.Outcome.attempt(fn() => Spliit.Deletion.schedule_deletion(state: cur_state, expected_name: g.name, provided_name: provided_name, now_ms: now_dom)?) {
+            Fail(e) => Fail(Deletion(e)),
+            Ok(next_state) => match next_state {
+              Scheduled { delete_at_ms: _ } => {
+                let del_int = now_ms + Spliit.Deletion.grace_period_ms()
+                let changed = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "UPDATE spliit_group SET delete_at_ms = ? WHERE id = ? AND name = ? AND delete_at_ms IS NULL", params: [Std.Sql.SqlParam.Int(del_int), Std.Sql.SqlParam.Text(group_id), Std.Sql.SqlParam.Text(provided_name)])).await?
+                if changed == 0 {
+                  Fail(Deletion(AlreadyScheduled))
+                } else {
+                  match log_activity_tx(tx: tx, group_id: group_id, time_ms: now_ms, activity_type: "SCHEDULE_GROUP_DELETION", participant_id: actor_id, expense_id: None, data: None).await? {
+                    Fail(e) => Fail(e),
+                    Ok(_) => Ok(del_int),
+                  }
+                }
+              },
+              Active => Fail(Deletion(NotScheduled)),
+              Purged => Fail(Deletion(GroupAlreadyPurged)),
+            },
+          }
+        },
+      }
+    },
+  ).await?
+}
+
+-- Restores a scheduled group using L3 `Spliit.Deletion.restore_group` + atomic guarded UPDATE.
+pub fn restore_group(
+  group_id: Text,
+  actor_id: Option(Text),
+) -> Unit
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock }
+= {
+  let now_ms = now_epoch_ms()
+  let now_dom = Spliit.Deletion.EpochMs.from_int(now_ms)
+  run_write_tx(
+    body: fn(tx) => {
+      let maybe_g = Std.SqlAsync.tx_maybe_one(tx: tx, q: Std.SqlAsync.read(sql: "SELECT id, name, information, currency, currency_code, created_at_ms, delete_at_ms FROM spliit_group WHERE id = ?", params: [Std.Sql.SqlParam.Text(group_id)]), row: GroupRow.schema).await?
+      match maybe_g {
+        None => Fail(GroupNotFound),
+        Some(g) => {
+          let cur_state = deletion_state_of(delete_at_ms: g.delete_at_ms)
+          match Core.Outcome.attempt(fn() => Spliit.Deletion.restore_group(state: cur_state, now_ms: now_dom)?) {
+            Fail(e) => Fail(Deletion(e)),
+            Ok(restored_state) => match restored_state {
+              Active => {
+                let changed = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "UPDATE spliit_group SET delete_at_ms = NULL WHERE id = ? AND delete_at_ms > ?", params: [Std.Sql.SqlParam.Text(group_id), Std.Sql.SqlParam.Int(now_ms)])).await?
+                if changed == 0 {
+                  Fail(Deletion(GracePeriodElapsed))
+                } else {
+                  log_activity_tx(tx: tx, group_id: group_id, time_ms: now_ms, activity_type: "RESTORE_GROUP", participant_id: actor_id, expense_id: None, data: None).await?
+                }
+              },
+              Scheduled { .. } => Fail(Deletion(AlreadyScheduled)),
+              Purged => Fail(Deletion(GroupAlreadyPurged)),
+            },
+          }
+        },
+      }
+    },
+  ).await?
+}
+
+-- ---------------------------------------------------------------------------
+-- Expenses (Create, Get, List, Update, Delete)
+-- ---------------------------------------------------------------------------
+fn check_paid_for_membership(
+  parts: Array(ParticipantRow),
+  paid_for: Array(Spliit.Shares.ShareEntry),
+  idx: Int,
+) -> Option(Text)
+  uses {}
+= if idx >= Array.len(paid_for) {
+  None
+} else {
+  let pf = Array.get(paid_for, idx)
+  if !has_participant_id(parts: parts, pid: pf.participant_id) {
+    Some(pf.participant_id)
+  } else {
+    check_paid_for_membership(parts: parts, paid_for: paid_for, idx: idx + 1)
+  }
+}
+
+fn insert_paid_for_tx(
+  tx: Std.SqlAsync.AsyncTx(Std.SqlAsync.AsyncTxScope),
+  expense_id: Text,
+  entries: Array(Spliit.Shares.ShareEntry),
+  idx: Int,
+  acc: Array(ExpensePaidForRow),
+) -> Array(ExpensePaidForRow)
+  fails Std.Sql.SqlError
+  uses { Std.SqlAsync.AsyncDb, Write, Async }
+= if idx >= Array.len(entries) {
+  acc
+} else {
+  let entry = Array.get(entries, idx)
+  let _ = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "INSERT INTO spliit_expense_paid_for (expense_id, participant_id, shares) VALUES (?, ?, ?)", params: [Std.Sql.SqlParam.Text(expense_id), Std.Sql.SqlParam.Text(entry.participant_id), Std.Sql.SqlParam.Int(entry.shares)])).await?
+  let row = ExpensePaidForRow { expense_id: expense_id, participant_id: entry.participant_id, shares: entry.shares }
+  insert_paid_for_tx(tx: tx, expense_id: expense_id, entries: entries, idx: idx + 1, acc: Array.push(acc, value: row)).await?
+}
+
+fn create_recurring_link_tx(
+  tx: Std.SqlAsync.AsyncTx(Std.SqlAsync.AsyncTxScope),
+  group_id: Text,
+  expense_id: Text,
+  rule: Spliit.Recurrence.RecurrenceRule,
+  expense_date: Spliit.Recurrence.CalendarDate,
+  anchor_override: Option(Int),
+) -> Outcome(Option(RecurringLinkRow), StoreError)
+  fails Std.Sql.SqlError
+  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random }
+= if !is_recurring_rule(rule: rule) {
+  Ok(None)
+} else {
+  match uuid_v4_outcome() {
+    Fail(e) => Fail(e),
+    Ok(link_id) => {
+      let anchor_day = if Spliit.Recurrence.uses_anchor_day(rule: rule) {
+        match anchor_override {
+          Some(a) => Some(a),
+          None => Some(expense_date.day),
+        }
+      } else {
+        None
+      }
+      let next_d = Spliit.Recurrence.next_recurring_date(rule: rule, prior: expense_date, anchor_day: anchor_day)
+      let _ = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "INSERT INTO spliit_recurring_expense_link (id, group_id, current_frame_expense_id, next_expense_created_at_ms, next_expense_year, next_expense_month, next_expense_day, anchor_day) VALUES (?, ?, ?, NULL, ?, ?, ?, ?)", params: [Std.Sql.SqlParam.Text(link_id), Std.Sql.SqlParam.Text(group_id), Std.Sql.SqlParam.Text(expense_id), Std.Sql.SqlParam.Int(next_d.year), Std.Sql.SqlParam.Int(next_d.month), Std.Sql.SqlParam.Int(next_d.day), opt_int_param(v: anchor_day)])).await?
+      Ok(Some(RecurringLinkRow { id: link_id, group_id: group_id, current_frame_expense_id: expense_id, next_expense_created_at_ms: None, next_expense_year: next_d.year, next_expense_month: next_d.month, next_expense_day: next_d.day, anchor_day: anchor_day }))
+    },
+  }
+}
+
+pub fn create_expense(
+  group_id: Text,
+  input: Spliit.Schemas.ExpenseFormInput,
+  actor_id: Option(Text),
+  expense_id_opt: Option(Text),
+) -> ExpenseDetail
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock }
+= {
+  let validated = match Core.Outcome.attempt(fn() => Spliit.Schemas.validate_expense_form(input: input)?) {
+    Ok(v) => v,
+    Fail(e) => fail Validation(e),
+  }
+  let expense_id = match expense_id_opt {
+    Some(eid) => if Text.is_empty(eid) {
+      next_id()?
+    } else {
+      eid
+    },
+    None => next_id()?,
+  }
+  let now_ms = now_epoch_ms()
+  let reimb_int = if validated.is_reimbursement {
+    1
+  } else {
+    0
+  }
+  let mode_txt = split_mode_to_text(m: validated.split_mode)
+  let rule_txt = recurrence_rule_to_text(r: validated.recurrence_rule)
+  run_write_tx(
+    body: fn(tx) => {
+      let maybe_g = Std.SqlAsync.tx_maybe_one(tx: tx, q: Std.SqlAsync.read(sql: "SELECT id FROM spliit_group WHERE id = ?", params: [Std.Sql.SqlParam.Text(group_id)]), row: IdRow.schema).await?
+      match maybe_g {
+        None => Fail(GroupNotFound),
+        Some(_) => {
+          let parts = Std.SqlAsync.tx_all(tx: tx, q: Std.SqlAsync.read(sql: "SELECT id, group_id, name FROM spliit_participant WHERE group_id = ?", params: [Std.Sql.SqlParam.Text(group_id)]), row: ParticipantRow.schema).await?
+          if !has_participant_id(parts: parts, pid: validated.paid_by) {
+            Fail(InvalidParticipant(validated.paid_by))
+          } else {
+            match check_paid_for_membership(parts: parts, paid_for: validated.paid_for, idx: 0) {
+              Some(bad_pid) => Fail(InvalidParticipant(bad_pid)),
+              None => {
+                let _ = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "INSERT INTO spliit_expense (id, group_id, expense_year, expense_month, expense_day, title, category_id, amount, original_amount, original_currency, conversion_rate_micros, paid_by_id, is_reimbursement, split_mode, created_at_ms, notes, recurrence_rule) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", params: [Std.Sql.SqlParam.Text(expense_id), Std.Sql.SqlParam.Text(group_id), Std.Sql.SqlParam.Int(validated.expense_date.year), Std.Sql.SqlParam.Int(validated.expense_date.month), Std.Sql.SqlParam.Int(validated.expense_date.day), Std.Sql.SqlParam.Text(validated.title), Std.Sql.SqlParam.Int(validated.category_id), Std.Sql.SqlParam.Int(validated.amount), opt_int_param(v: validated.original_amount), opt_text_param(v: validated.original_currency), opt_int_param(v: validated.conversion_rate_micros), Std.Sql.SqlParam.Text(validated.paid_by), Std.Sql.SqlParam.Int(reimb_int), Std.Sql.SqlParam.Text(mode_txt), Std.Sql.SqlParam.Int(now_ms), opt_text_param(v: validated.notes), Std.Sql.SqlParam.Text(rule_txt)])).await?
+                let pf_rows = insert_paid_for_tx(tx: tx, expense_id: expense_id, entries: validated.paid_for, idx: 0, acc: []).await?
+                match create_recurring_link_tx(tx: tx, group_id: group_id, expense_id: expense_id, rule: validated.recurrence_rule, expense_date: validated.expense_date, anchor_override: None).await? {
+                  Fail(e) => Fail(e),
+                  Ok(rec_link) => match log_activity_tx(tx: tx, group_id: group_id, time_ms: now_ms, activity_type: "CREATE_EXPENSE", participant_id: actor_id, expense_id: Some(expense_id), data: Some(validated.title)).await? {
+                    Fail(e) => Fail(e),
+                    Ok(_) => {
+                      let exp_row = ExpenseRow { id: expense_id, group_id: group_id, expense_year: validated.expense_date.year, expense_month: validated.expense_date.month, expense_day: validated.expense_date.day, title: validated.title, category_id: validated.category_id, amount: validated.amount, original_amount: validated.original_amount, original_currency: validated.original_currency, conversion_rate_micros: validated.conversion_rate_micros, paid_by_id: validated.paid_by, is_reimbursement: reimb_int, split_mode: mode_txt, created_at_ms: now_ms, notes: validated.notes, recurrence_rule: rule_txt }
+                      Ok(ExpenseDetail { expense: exp_row, paid_for: pf_rows, recurring_link: rec_link })
+                    },
+                  },
+                }
+              },
+            }
+          }
+        },
+      }
+    },
+  ).await?
+}
+
+pub fn get_expense(
+  group_id: Text,
+  expense_id: Text,
+) -> Option(ExpenseDetail)
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Async }
+= run_sql_async(
+  body: fn() => {
+    let maybe_e = Std.SqlAsync.maybe_one(q: Std.SqlAsync.read(sql: "SELECT id, group_id, expense_year, expense_month, expense_day, title, category_id, amount, original_amount, original_currency, conversion_rate_micros, paid_by_id, is_reimbursement, split_mode, created_at_ms, notes, recurrence_rule FROM spliit_expense WHERE group_id = ? AND id = ?", params: [Std.Sql.SqlParam.Text(group_id), Std.Sql.SqlParam.Text(expense_id)]), row: ExpenseRow.schema).await?
+    match maybe_e {
+      None => None,
+      Some(e) => {
+        let pf = Std.SqlAsync.all(q: Std.SqlAsync.read(sql: "SELECT expense_id, participant_id, shares FROM spliit_expense_paid_for WHERE expense_id = ? ORDER BY participant_id ASC", params: [Std.Sql.SqlParam.Text(expense_id)]), row: ExpensePaidForRow.schema).await?
+        let rec = Std.SqlAsync.maybe_one(q: Std.SqlAsync.read(sql: "SELECT id, group_id, current_frame_expense_id, next_expense_created_at_ms, next_expense_year, next_expense_month, next_expense_day, anchor_day FROM spliit_recurring_expense_link WHERE current_frame_expense_id = ?", params: [Std.Sql.SqlParam.Text(expense_id)]), row: RecurringLinkRow.schema).await?
+        Some(ExpenseDetail { expense: e, paid_for: pf, recurring_link: rec })
+      },
+    }
+  },
+).await?
+
+fn filter_paid_for_for_expense(
+  all_pf: Array(ExpensePaidForRow),
+  expense_id: Text,
+) -> Array(ExpensePaidForRow)
+  uses {}
+= {
+  let empty: Array(ExpensePaidForRow) = []
+  Array.fold(
+    all_pf,
+    init: empty,
+    step: fn(acc, row) => if row.expense_id == expense_id {
+      Array.push(acc, value: row)
+    } else {
+      acc
+    },
+  )
+}
+
+fn find_recurring_for_expense(
+  all_rec: Array(RecurringLinkRow),
+  expense_id: Text,
+) -> Option(RecurringLinkRow)
+  uses {}
+= Array.fold(
+  all_rec,
+  init: None,
+  step: fn(acc, row) => if row.current_frame_expense_id == expense_id {
+    Some(row)
+  } else {
+    acc
+  },
+)
+
+pub fn list_expenses(
+  group_id: Text,
+  search_opt: Option(Text),
+  limit_opt: Option(Int),
+  offset_opt: Option(Int),
+) -> Array(ExpenseDetail)
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Async }
+= run_sql_async(
+  body: fn() => {
+    let has_search = match search_opt {
+      None => false,
+      Some(s) => !Text.is_empty(s),
+    }
+    let search_like = match search_opt {
+      None => "%",
+      Some(s) => Text.join(["%", s, "%"], ""),
+    }
+    let lim = match limit_opt {
+      None => 10_000,
+      Some(n) => if n <= 0 {
+        10_000
+      } else {
+        n
+      },
+    }
+    let off = match offset_opt {
+      None => 0,
+      Some(n) => if n < 0 {
+        0
+      } else {
+        n
+      },
+    }
+    let q = Std.SqlAsync.concat(parts: [Std.SqlAsync.read(sql: "SELECT id, group_id, expense_year, expense_month, expense_day, title, category_id, amount, original_amount, original_currency, conversion_rate_micros, paid_by_id, is_reimbursement, split_mode, created_at_ms, notes, recurrence_rule FROM spliit_expense WHERE group_id = ?", params: [Std.Sql.SqlParam.Text(group_id)]), Std.SqlAsync.when(cond: has_search, piece: Std.SqlAsync.read(sql: "AND (LOWER(title) LIKE LOWER(?) OR LOWER(COALESCE(notes, '')) LIKE LOWER(?))", params: [Std.Sql.SqlParam.Text(search_like), Std.Sql.SqlParam.Text(search_like)])), Std.SqlAsync.read(sql: "ORDER BY expense_year DESC, expense_month DESC, expense_day DESC, created_at_ms DESC LIMIT ? OFFSET ?", params: [Std.Sql.SqlParam.Int(lim), Std.Sql.SqlParam.Int(off)])])
+    let expenses = Std.SqlAsync.all(q: q, row: ExpenseRow.schema).await?
+    let all_pf = Std.SqlAsync.all(q: Std.SqlAsync.read(sql: "SELECT pf.expense_id, pf.participant_id, pf.shares FROM spliit_expense_paid_for pf JOIN spliit_expense e ON e.id = pf.expense_id WHERE e.group_id = ? ORDER BY pf.participant_id ASC", params: [Std.Sql.SqlParam.Text(group_id)]), row: ExpensePaidForRow.schema).await?
+    let all_rec = Std.SqlAsync.all(q: Std.SqlAsync.read(sql: "SELECT id, group_id, current_frame_expense_id, next_expense_created_at_ms, next_expense_year, next_expense_month, next_expense_day, anchor_day FROM spliit_recurring_expense_link WHERE group_id = ?", params: [Std.Sql.SqlParam.Text(group_id)]), row: RecurringLinkRow.schema).await?
+    let empty: Array(ExpenseDetail) = []
+    Array.fold(expenses, init: empty, step: fn(acc, e) => Array.push(acc, value: ExpenseDetail { expense: e, paid_for: filter_paid_for_for_expense(all_pf: all_pf, expense_id: e.id), recurring_link: find_recurring_for_expense(all_rec: all_rec, expense_id: e.id) }))
+  },
+).await?
+
+pub fn update_expense(
+  group_id: Text,
+  expense_id: Text,
+  input: Spliit.Schemas.ExpenseFormInput,
+  actor_id: Option(Text),
+) -> ExpenseDetail
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock }
+= {
+  let validated = match Core.Outcome.attempt(fn() => Spliit.Schemas.validate_expense_form(input: input)?) {
+    Ok(v) => v,
+    Fail(e) => fail Validation(e),
+  }
+  let now_ms = now_epoch_ms()
+  let reimb_int = if validated.is_reimbursement {
+    1
+  } else {
+    0
+  }
+  let mode_txt = split_mode_to_text(m: validated.split_mode)
+  let rule_txt = recurrence_rule_to_text(r: validated.recurrence_rule)
+  run_write_tx(
+    body: fn(tx) => {
+      let maybe_e = Std.SqlAsync.tx_maybe_one(tx: tx, q: Std.SqlAsync.read(sql: "SELECT id, group_id, expense_year, expense_month, expense_day, title, category_id, amount, original_amount, original_currency, conversion_rate_micros, paid_by_id, is_reimbursement, split_mode, created_at_ms, notes, recurrence_rule FROM spliit_expense WHERE group_id = ? AND id = ?", params: [Std.Sql.SqlParam.Text(group_id), Std.Sql.SqlParam.Text(expense_id)]), row: ExpenseRow.schema).await?
+      match maybe_e {
+        None => Fail(ExpenseNotFound),
+        Some(existing) => {
+          let parts = Std.SqlAsync.tx_all(tx: tx, q: Std.SqlAsync.read(sql: "SELECT id, group_id, name FROM spliit_participant WHERE group_id = ?", params: [Std.Sql.SqlParam.Text(group_id)]), row: ParticipantRow.schema).await?
+          if !has_participant_id(parts: parts, pid: validated.paid_by) {
+            Fail(InvalidParticipant(validated.paid_by))
+          } else {
+            match check_paid_for_membership(parts: parts, paid_for: validated.paid_for, idx: 0) {
+              Some(bad_pid) => Fail(InvalidParticipant(bad_pid)),
+              None => {
+                let _ = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "UPDATE spliit_expense SET expense_year = ?, expense_month = ?, expense_day = ?, title = ?, category_id = ?, amount = ?, original_amount = ?, original_currency = ?, conversion_rate_micros = ?, paid_by_id = ?, is_reimbursement = ?, split_mode = ?, notes = ?, recurrence_rule = ? WHERE group_id = ? AND id = ?", params: [Std.Sql.SqlParam.Int(validated.expense_date.year), Std.Sql.SqlParam.Int(validated.expense_date.month), Std.Sql.SqlParam.Int(validated.expense_date.day), Std.Sql.SqlParam.Text(validated.title), Std.Sql.SqlParam.Int(validated.category_id), Std.Sql.SqlParam.Int(validated.amount), opt_int_param(v: validated.original_amount), opt_text_param(v: validated.original_currency), opt_int_param(v: validated.conversion_rate_micros), Std.Sql.SqlParam.Text(validated.paid_by), Std.Sql.SqlParam.Int(reimb_int), Std.Sql.SqlParam.Text(mode_txt), opt_text_param(v: validated.notes), Std.Sql.SqlParam.Text(rule_txt), Std.Sql.SqlParam.Text(group_id), Std.Sql.SqlParam.Text(expense_id)])).await?
+                let _ = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "DELETE FROM spliit_expense_paid_for WHERE expense_id = ?", params: [Std.Sql.SqlParam.Text(expense_id)])).await?
+                let pf_rows = insert_paid_for_tx(tx: tx, expense_id: expense_id, entries: validated.paid_for, idx: 0, acc: []).await?
+                let _ = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "DELETE FROM spliit_recurring_expense_link WHERE current_frame_expense_id = ? AND next_expense_created_at_ms IS NULL", params: [Std.Sql.SqlParam.Text(expense_id)])).await?
+                let remaining_link = Std.SqlAsync.tx_maybe_one(tx: tx, q: Std.SqlAsync.read(sql: "SELECT id, group_id, current_frame_expense_id, next_expense_created_at_ms, next_expense_year, next_expense_month, next_expense_day, anchor_day FROM spliit_recurring_expense_link WHERE current_frame_expense_id = ?", params: [Std.Sql.SqlParam.Text(expense_id)]), row: RecurringLinkRow.schema).await?
+                let final_link_res = match remaining_link {
+                  Some(already_acted) => Ok(Some(already_acted)),
+                  None => create_recurring_link_tx(tx: tx, group_id: group_id, expense_id: expense_id, rule: validated.recurrence_rule, expense_date: validated.expense_date, anchor_override: None).await?,
+                }
+                match final_link_res {
+                  Fail(e) => Fail(e),
+                  Ok(rec_link) => match log_activity_tx(tx: tx, group_id: group_id, time_ms: now_ms, activity_type: "UPDATE_EXPENSE", participant_id: actor_id, expense_id: Some(expense_id), data: Some(validated.title)).await? {
+                    Fail(e) => Fail(e),
+                    Ok(_) => {
+                      let upd_row = ExpenseRow { id: existing.id, group_id: existing.group_id, expense_year: validated.expense_date.year, expense_month: validated.expense_date.month, expense_day: validated.expense_date.day, title: validated.title, category_id: validated.category_id, amount: validated.amount, original_amount: validated.original_amount, original_currency: validated.original_currency, conversion_rate_micros: validated.conversion_rate_micros, paid_by_id: validated.paid_by, is_reimbursement: reimb_int, split_mode: mode_txt, created_at_ms: existing.created_at_ms, notes: validated.notes, recurrence_rule: rule_txt }
+                      Ok(ExpenseDetail { expense: upd_row, paid_for: pf_rows, recurring_link: rec_link })
+                    },
+                  },
+                }
+              },
+            }
+          }
+        },
+      }
+    },
+  ).await?
+}
+
+pub fn delete_expense(
+  group_id: Text,
+  expense_id: Text,
+  actor_id: Option(Text),
+) -> Unit
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock }
+= {
+  let now_ms = now_epoch_ms()
+  run_write_tx(
+    body: fn(tx) => {
+      let maybe_e = Std.SqlAsync.tx_maybe_one(tx: tx, q: Std.SqlAsync.read(sql: "SELECT id, group_id, expense_year, expense_month, expense_day, title, category_id, amount, original_amount, original_currency, conversion_rate_micros, paid_by_id, is_reimbursement, split_mode, created_at_ms, notes, recurrence_rule FROM spliit_expense WHERE group_id = ? AND id = ?", params: [Std.Sql.SqlParam.Text(group_id), Std.Sql.SqlParam.Text(expense_id)]), row: ExpenseRow.schema).await?
+      match maybe_e {
+        None => Fail(ExpenseNotFound),
+        Some(existing) => {
+          let _ = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "DELETE FROM spliit_expense WHERE group_id = ? AND id = ?", params: [Std.Sql.SqlParam.Text(group_id), Std.Sql.SqlParam.Text(expense_id)])).await?
+          log_activity_tx(tx: tx, group_id: group_id, time_ms: now_ms, activity_type: "DELETE_EXPENSE", participant_id: actor_id, expense_id: Some(expense_id), data: Some(existing.title)).await?
+        },
+      }
+    },
+  ).await?
+}
+
+-- ---------------------------------------------------------------------------
+-- Activities
+-- ---------------------------------------------------------------------------
+pub fn list_activities(
+  group_id: Text,
+  limit_opt: Option(Int),
+) -> Array(ActivityRow)
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Async }
+= run_sql_async(
+  body: fn() => {
+    let lim = match limit_opt {
+      None => 100,
+      Some(n) => if n <= 0 {
+        100
+      } else {
+        n
+      },
+    }
+    Std.SqlAsync.all(q: Std.SqlAsync.read(sql: "SELECT id, group_id, time_ms, activity_type, participant_id, expense_id, data FROM spliit_activity WHERE group_id = ? ORDER BY time_ms DESC, id DESC LIMIT ?", params: [Std.Sql.SqlParam.Text(group_id), Std.Sql.SqlParam.Int(lim)]), row: ActivityRow.schema).await?
+  },
+).await?
+
+-- ---------------------------------------------------------------------------
+-- Balances & Stats Queries (Delegating to L3-backed Spliit.Balances & Spliit.Totals)
+-- ---------------------------------------------------------------------------
+fn to_share_entries(
+  rows: Array(ExpensePaidForRow),
+) -> Array(Spliit.Shares.ShareEntry)
+  uses {}
+= {
+  let empty: Array(Spliit.Shares.ShareEntry) = []
+  Array.fold(rows, init: empty, step: fn(acc, r) => Array.push(acc, value: Spliit.Shares.ShareEntry { participant_id: r.participant_id, shares: r.shares }))
+}
+
+fn find_category_info(
+  cats: Array(CategoryRow),
+  cid: Int,
+) -> Option(Spliit.Totals.CategoryInfo)
+  uses {}
+= Array.fold(
+  cats,
+  init: None,
+  step: fn(acc, c) => if c.id == cid {
+    Some(Spliit.Totals.CategoryInfo { id: c.id, grouping: c.grouping, name: c.name })
+  } else {
+    acc
+  },
+)
+
+pub fn get_group_balances(
+  group_id: Text,
+) -> GroupBalancesView
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Async }
+= {
+  let details = list_expenses(group_id: group_id, search_opt: None, limit_opt: None, offset_opt: None).await?
+  let empty: Array(Spliit.Balances.ExpenseRecord) = []
+  let records = Array.fold(
+    details,
+    init: empty,
+    step: fn(acc, d) => {
+      let rec = Spliit.Balances.ExpenseRecord { id: Some(d.expense.id), paid_by: d.expense.paid_by_id, amount: d.expense.amount, split_mode: split_mode_from_text(s: d.expense.split_mode), is_reimbursement: d.expense.is_reimbursement != 0, paid_for: to_share_entries(rows: d.paid_for) }
+      Array.push(acc, value: rec)
+    },
+  )
+  let bals = Spliit.Balances.get_balances(expenses: records)
+  let reimbs = Spliit.Balances.get_suggested_reimbursements(balances: bals)
+  GroupBalancesView { balances: bals, reimbursements: reimbs }
+}
+
+pub fn get_group_stats_overview(
+  group_id: Text,
+  active_user_id: Option(Text),
+  from_date: Option(Spliit.Recurrence.CalendarDate),
+  to_date: Option(Spliit.Recurrence.CalendarDate),
+) -> GroupStatsOverview
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Async }
+= {
+  let maybe_g = get_group(group_id: group_id).await?
+  match maybe_g {
+    None => fail GroupNotFound,
+    Some(gwp) => {
+      let cats = list_categories().await?
+      let details = list_expenses(group_id: group_id, search_opt: None, limit_opt: None, offset_opt: None).await?
+      let empty_stats: Array(Spliit.Totals.StatsExpense) = []
+      let all_stats = Array.fold(
+        details,
+        init: empty_stats,
+        step: fn(acc, d) => {
+          let dt = Spliit.Recurrence.CalendarDate { year: d.expense.expense_year, month: d.expense.expense_month, day: d.expense.expense_day }
+          let se = Spliit.Totals.StatsExpense { id: Some(d.expense.id), title: d.expense.title, expense_date: dt, amount: d.expense.amount, category: find_category_info(cats: cats, cid: d.expense.category_id), paid_by: d.expense.paid_by_id, paid_for: to_share_entries(rows: d.paid_for), split_mode: split_mode_from_text(s: d.expense.split_mode), is_reimbursement: d.expense.is_reimbursement != 0, recurrence_rule: recurrence_rule_from_text(s: d.expense.recurrence_rule) }
+          Array.push(acc, value: se)
+        },
+      )
+      let filtered = Spliit.Totals.filter_expenses_by_date_range(expenses: all_stats, from_date: from_date, to_date: to_date)
+      let empty_p: Array(Spliit.Totals.ParticipantInfo) = []
+      let p_infos = Array.fold(gwp.participants, init: empty_p, step: fn(acc, p) => Array.push(acc, value: Spliit.Totals.ParticipantInfo { id: p.id, name: p.name }))
+      GroupStatsOverview { total_group_spending: Spliit.Totals.get_total_group_spending(expenses: filtered), active_user_paid_for: Spliit.Totals.get_total_active_user_paid_for(active_user_id: active_user_id, expenses: filtered), active_user_share: Spliit.Totals.get_total_active_user_share(active_user_id: active_user_id, expenses: filtered), summary: Spliit.Totals.get_spending_summary(expenses: filtered), by_category: Spliit.Totals.get_spending_by_category(expenses: filtered), by_participant: Spliit.Totals.get_spending_by_participant(participants: p_infos, expenses: filtered), over_time: Spliit.Totals.get_spending_over_time(expenses: filtered), recurring: Spliit.Totals.get_recurring_spending(expenses: filtered) }
+    },
+  }
+}
+
+-- ---------------------------------------------------------------------------
+-- Background Job Primitives (Recurring Materialization & Scheduled Purge)
+-- ---------------------------------------------------------------------------
+fn materialize_links_tx(
+  tx: Std.SqlAsync.AsyncTx(Std.SqlAsync.AsyncTxScope),
+  links: Array(RecurringLinkRow),
+  idx: Int,
+  today: Spliit.Recurrence.CalendarDate,
+  now_ms: Int,
+  acc: Array(Text),
+) -> Outcome(Array(Text), StoreError)
+  fails Std.Sql.SqlError
+  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random }
+= if idx >= Array.len(links) {
+  Ok(acc)
+} else {
+  let link = Array.get(links, idx)
+  let due_date = Spliit.Recurrence.CalendarDate { year: link.next_expense_year, month: link.next_expense_month, day: link.next_expense_day }
+  if Spliit.TotalsMath.compare_calendar_date(a: due_date, b: today) > 0 {
+    materialize_links_tx(tx: tx, links: links, idx: idx + 1, today: today, now_ms: now_ms, acc: acc).await?
+  } else {
+    let claimed = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "UPDATE spliit_recurring_expense_link SET next_expense_created_at_ms = ? WHERE id = ? AND next_expense_created_at_ms IS NULL", params: [Std.Sql.SqlParam.Int(now_ms), Std.Sql.SqlParam.Text(link.id)])).await?
+    if claimed == 0 {
+      materialize_links_tx(tx: tx, links: links, idx: idx + 1, today: today, now_ms: now_ms, acc: acc).await?
+    } else {
+      let maybe_src = Std.SqlAsync.tx_maybe_one(tx: tx, q: Std.SqlAsync.read(sql: "SELECT id, group_id, expense_year, expense_month, expense_day, title, category_id, amount, original_amount, original_currency, conversion_rate_micros, paid_by_id, is_reimbursement, split_mode, created_at_ms, notes, recurrence_rule FROM spliit_expense WHERE id = ?", params: [Std.Sql.SqlParam.Text(link.current_frame_expense_id)]), row: ExpenseRow.schema).await?
+      match maybe_src {
+        None => materialize_links_tx(tx: tx, links: links, idx: idx + 1, today: today, now_ms: now_ms, acc: acc).await?,
+        Some(src) => match uuid_v4_outcome() {
+          Fail(e) => Fail(e),
+          Ok(new_exp_id) => {
+            let _ = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "INSERT INTO spliit_expense (id, group_id, expense_year, expense_month, expense_day, title, category_id, amount, original_amount, original_currency, conversion_rate_micros, paid_by_id, is_reimbursement, split_mode, created_at_ms, notes, recurrence_rule) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", params: [Std.Sql.SqlParam.Text(new_exp_id), Std.Sql.SqlParam.Text(src.group_id), Std.Sql.SqlParam.Int(due_date.year), Std.Sql.SqlParam.Int(due_date.month), Std.Sql.SqlParam.Int(due_date.day), Std.Sql.SqlParam.Text(src.title), Std.Sql.SqlParam.Int(src.category_id), Std.Sql.SqlParam.Int(src.amount), opt_int_param(v: src.original_amount), opt_text_param(v: src.original_currency), opt_int_param(v: src.conversion_rate_micros), Std.Sql.SqlParam.Text(src.paid_by_id), Std.Sql.SqlParam.Int(src.is_reimbursement), Std.Sql.SqlParam.Text(src.split_mode), Std.Sql.SqlParam.Int(now_ms), opt_text_param(v: src.notes), Std.Sql.SqlParam.Text(src.recurrence_rule)])).await?
+            let src_pf = Std.SqlAsync.tx_all(tx: tx, q: Std.SqlAsync.read(sql: "SELECT expense_id, participant_id, shares FROM spliit_expense_paid_for WHERE expense_id = ?", params: [Std.Sql.SqlParam.Text(src.id)]), row: ExpensePaidForRow.schema).await?
+            let _ = insert_paid_for_tx(tx: tx, expense_id: new_exp_id, entries: to_share_entries(rows: src_pf), idx: 0, acc: []).await?
+            let rule = recurrence_rule_from_text(s: src.recurrence_rule)
+            match create_recurring_link_tx(tx: tx, group_id: src.group_id, expense_id: new_exp_id, rule: rule, expense_date: due_date, anchor_override: link.anchor_day).await? {
+              Fail(e) => Fail(e),
+              Ok(created_link) => {
+                let _ = created_link
+                materialize_links_tx(tx: tx, links: links, idx: idx + 1, today: today, now_ms: now_ms, acc: Array.push(acc, value: new_exp_id)).await?
+              },
+            }
+          },
+        },
+      }
+    }
+  }
+}
+
+-- Materializes one wave of due recurring expenses (call repeatedly for catch-up).
+pub fn materialize_due_recurring_expenses(
+  group_id_opt: Option(Text),
+  today: Spliit.Recurrence.CalendarDate,
+) -> MaterializeResult
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock }
+= {
+  let now_ms = now_epoch_ms()
+  let created = run_write_tx(
+    body: fn(tx) => {
+      let has_gid = match group_id_opt {
+        None => false,
+        Some(g) => !Text.is_empty(g),
+      }
+      let gid_val = match group_id_opt {
+        None => "",
+        Some(g) => g,
+      }
+      let q = Std.SqlAsync.concat(parts: [Std.SqlAsync.read(sql: "SELECT id, group_id, current_frame_expense_id, next_expense_created_at_ms, next_expense_year, next_expense_month, next_expense_day, anchor_day FROM spliit_recurring_expense_link WHERE next_expense_created_at_ms IS NULL", params: []), Std.SqlAsync.when(cond: has_gid, piece: Std.SqlAsync.read(sql: "AND group_id = ?", params: [Std.Sql.SqlParam.Text(gid_val)])), Std.SqlAsync.read(sql: "ORDER BY next_expense_year ASC, next_expense_month ASC, next_expense_day ASC", params: [])])
+      let links = Std.SqlAsync.tx_all(tx: tx, q: q, row: RecurringLinkRow.schema).await?
+      materialize_links_tx(tx: tx, links: links, idx: 0, today: today, now_ms: now_ms, acc: []).await?
+    },
+  ).await?
+  MaterializeResult { created_expense_ids: created }
+}
+
+fn purge_groups_tx(
+  tx: Std.SqlAsync.AsyncTx(Std.SqlAsync.AsyncTxScope),
+  candidates: Array(GroupRow),
+  idx: Int,
+  now_ms: Int,
+  acc: Array(Text),
+) -> Outcome(Array(Text), StoreError)
+  fails Std.Sql.SqlError
+  uses { Std.SqlAsync.AsyncDb, Write, Async }
+= if idx >= Array.len(candidates) {
+  Ok(acc)
+} else {
+  let g = Array.get(candidates, idx)
+  let st = deletion_state_of(delete_at_ms: g.delete_at_ms)
+  let now_dom = Spliit.Deletion.EpochMs.from_int(now_ms)
+  if !Spliit.Deletion.is_eligible_for_purge(state: st, now_ms: now_dom) {
+    purge_groups_tx(tx: tx, candidates: candidates, idx: idx + 1, now_ms: now_ms, acc: acc).await?
+  } else {
+    let purged_ok = match Core.Outcome.attempt(fn() => Spliit.Deletion.purge_group(state: st, now_ms: now_dom)?) {
+      Ok(ps) => match ps {
+        Purged => true,
+        Active => false,
+        Scheduled { delete_at_ms: _ } => false,
+      },
+      Fail(de) => match de {
+        GroupNameMismatch => false,
+        AlreadyScheduled => false,
+        NotScheduled => false,
+        GracePeriodNotElapsed => false,
+        GracePeriodElapsed => false,
+        GroupAlreadyPurged => false,
+      },
+    }
+    if !purged_ok {
+      purge_groups_tx(tx: tx, candidates: candidates, idx: idx + 1, now_ms: now_ms, acc: acc).await?
+    } else {
+      let deleted = Std.SqlAsync.tx_execute(tx: tx, q: Std.SqlAsync.write(sql: "DELETE FROM spliit_group WHERE id = ? AND delete_at_ms <= ?", params: [Std.Sql.SqlParam.Text(g.id), Std.Sql.SqlParam.Int(now_ms)])).await?
+      let next_acc = if deleted > 0 {
+        Array.push(acc, value: g.id)
+      } else {
+        acc
+      }
+      purge_groups_tx(tx: tx, candidates: candidates, idx: idx + 1, now_ms: now_ms, acc: next_acc).await?
+    }
+  }
+}
+
+-- Permanently purges all groups whose 30-day deletion grace period has elapsed (`delete_at_ms <= now_ms`).
+pub fn purge_due_deleted_groups() -> PurgeGroupsResult
+  fails StoreError
+  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock }
+= {
+  let now_ms = now_epoch_ms()
+  let purged = run_write_tx(
+    body: fn(tx) => {
+      let candidates = Std.SqlAsync.tx_all(tx: tx, q: Std.SqlAsync.read(sql: "SELECT id, name, information, currency, currency_code, created_at_ms, delete_at_ms FROM spliit_group WHERE delete_at_ms IS NOT NULL AND delete_at_ms <= ? ORDER BY id ASC", params: [Std.Sql.SqlParam.Int(now_ms)]), row: GroupRow.schema).await?
+      purge_groups_tx(tx: tx, candidates: candidates, idx: 0, now_ms: now_ms, acc: []).await?
+    },
+  ).await?
+  PurgeGroupsResult { purged_group_ids: purged }
+}
