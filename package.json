@@ -1,0 +1,18 @@
+{
+  "name": "spliit-taut",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Verified full-stack Taut port of Spliit (open-source Splitwise alternative)",
+  "scripts": {
+    "fmt:check": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; \"$TAUTC\" fmt --check src",
+    "fmt:write": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; \"$TAUTC\" fmt --write src",
+    "check": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-/tmp/taut-std-spliit}; \"$TAUTC\" --std-dir \"$STD\" check .",
+    "verify": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-/tmp/taut-std-spliit}; \"$TAUTC\" --std-dir \"$STD\" verify --ci src/Spliit/Deletion.tt && \"$TAUTC\" --std-dir \"$STD\" verify --ci src/Spliit/Recurrence.tt && \"$TAUTC\" --std-dir \"$STD\" verify --ci src/Spliit/Currency.tt && \"$TAUTC\" --std-dir \"$STD\" verify --ci src/Spliit/SharesMath.tt",
+    "build:js": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-/tmp/taut-std-spliit}; rm -rf dist && \"$TAUTC\" --std-dir \"$STD\" build --js --opt --out dist .",
+    "test:bun": "bun run test/CoreParity.test.ts",
+    "test:node": "node test/CoreParity.test.ts",
+    "test": "bun run test:bun && bun run test:node",
+    "ci": "bun run fmt:check && bun run check && bun run verify && bun run build:js && bun run test"
+  }
+}

@@ -1,0 +1,302 @@
+-- Spliit in Taut — Spliit.Balances (Milestone 1)
+-- Audited L1, realm shared balances & reimbursement settlement over the L3-proved
+-- `Spliit.SharesCore` apportionment kernel, enforcing full struct invariants on every
+-- `BalanceEntry` (`total == paid - paid_for`) and `Reimbursement` (`from != to && amount > 0`).
+-- (See PORTING_GAPS.md GAP-004 for promoting Array(Struct) functions to L3.)
+module Spliit.Balances
+level L1
+realm shared
+
+import Core.Array
+import Core.Int
+import Core.Option
+import Core.Text
+import Spliit.Shares
+
+pub struct BalanceEntry {
+  participant_id: Text,
+  paid: Int,
+  paid_for: Int,
+  total: Int,
+}
+  invariant !Text.is_empty(self.participant_id) && -1_000_000_000_000 <= self.paid && self.paid <= 1_000_000_000_000 && -1_000_000_000_000 <= self.paid_for && self.paid_for <= 1_000_000_000_000 && self.total == self.paid - self.paid_for
+
+pub struct Reimbursement {
+  from: Text,
+  to: Text,
+  amount: Int,
+}
+  invariant !Text.is_empty(self.from) && !Text.is_empty(self.to) && self.from != self.to && 1 <= self.amount && self.amount <= 2_000_000_000_000
+
+pub struct ExpenseRecord {
+  id: Option(Text),
+  paid_by: Text,
+  amount: Int,
+  split_mode: Spliit.Shares.SplitMode,
+  is_reimbursement: Bool,
+  paid_for: Array(Spliit.Shares.ShareEntry),
+}
+  invariant !Text.is_empty(self.paid_by) && -1_000_000_000 <= self.amount && self.amount <= 1_000_000_000 && Array.len(self.paid_for) <= 100
+
+fn find_balance_index(
+  entries: Array(BalanceEntry),
+  participant_id: Text,
+  idx: Int,
+) -> Int
+  uses {}
+= if idx >= Array.len(entries) {
+  -1
+} else if Array.get(entries, idx).participant_id == participant_id {
+  idx
+} else {
+  find_balance_index(entries: entries, participant_id: participant_id, idx: idx + 1)
+}
+
+fn upsert_balance(
+  entries: Array(BalanceEntry),
+  participant_id: Text,
+  delta_paid: Int,
+  delta_paid_for: Int,
+) -> Array(BalanceEntry)
+  uses {}
+= {
+  let found = find_balance_index(entries: entries, participant_id: participant_id, idx: 0)
+  if found >= 0 {
+    let cur = Array.get(entries, found)
+    let next_paid = cur.paid + delta_paid
+    let next_paid_for = cur.paid_for + delta_paid_for
+    let updated = BalanceEntry { participant_id: cur.participant_id, paid: next_paid, paid_for: next_paid_for, total: next_paid - next_paid_for }
+    Array.set(entries, found, value: updated)
+  } else {
+    let created = BalanceEntry { participant_id: participant_id, paid: delta_paid, paid_for: delta_paid_for, total: delta_paid - delta_paid_for }
+    Array.push(entries, value: created)
+  }
+}
+
+fn apply_shares_loop(
+  entries: Array(BalanceEntry),
+  shares: Array(Spliit.Shares.AllocatedShare),
+  idx: Int,
+) -> Array(BalanceEntry)
+  uses {}
+= if idx >= Array.len(shares) {
+  entries
+} else {
+  let sh = Array.get(shares, idx)
+  let next = upsert_balance(entries: entries, participant_id: sh.participant_id, delta_paid: 0, delta_paid_for: sh.amount)
+  apply_shares_loop(entries: next, shares: shares, idx: idx + 1)
+}
+
+fn insert_balance_by_id(
+  arr: Array(BalanceEntry),
+  pos: Int,
+  val: BalanceEntry,
+) -> Array(BalanceEntry)
+  uses {}
+= if pos <= 0 {
+  Array.set(arr, 0, value: val)
+} else {
+  let prev = Array.get(arr, pos - 1)
+  if Text.compare_utf16(lhs: prev.participant_id, rhs: val.participant_id) <= 0 {
+    Array.set(arr, pos, value: val)
+  } else {
+    let shifted = Array.set(arr, pos, value: prev)
+    insert_balance_by_id(arr: shifted, pos: pos - 1, val: val)
+  }
+}
+
+fn sort_balances_by_id_loop(
+  arr: Array(BalanceEntry),
+  idx: Int,
+) -> Array(BalanceEntry)
+  uses {}
+= if idx >= Array.len(arr) {
+  arr
+} else {
+  let val = Array.get(arr, idx)
+  let next = insert_balance_by_id(arr: arr, pos: idx, val: val)
+  sort_balances_by_id_loop(arr: next, idx: idx + 1)
+}
+
+-- Matches upstream `getBalances(expenses)`.
+pub export fn get_balances(
+  expenses: Array(ExpenseRecord),
+) -> Array(BalanceEntry)
+  uses {}
+  requires Array.len(expenses) <= 10_000
+= {
+  let empty: Array(BalanceEntry) = []
+  let raw = Array.fold(
+    expenses,
+    init: empty,
+    step: fn(acc, exp) => {
+      let after_payer = upsert_balance(entries: acc, participant_id: exp.paid_by, delta_paid: exp.amount, delta_paid_for: 0)
+      let divided = Spliit.Shares.get_expense_shares(expense_id: exp.id, amount: exp.amount, split_mode: exp.split_mode, paid_for: exp.paid_for)
+      apply_shares_loop(entries: after_payer, shares: divided, idx: 0)
+    },
+  )
+  if Array.len(raw) == 0 {
+    raw
+  } else {
+    sort_balances_by_id_loop(arr: raw, idx: 0)
+  }
+}
+
+-- Matches upstream `getPublicBalances(reimbursements)`.
+pub export fn get_public_balances(
+  reimbursements: Array(Reimbursement),
+) -> Array(BalanceEntry)
+  uses {}
+  requires Array.len(reimbursements) <= 1_000
+= {
+  let empty: Array(BalanceEntry) = []
+  let raw = Array.fold(
+    reimbursements,
+    init: empty,
+    step: fn(acc, r) => {
+      let after_from = upsert_balance(entries: acc, participant_id: r.from, delta_paid: 0, delta_paid_for: r.amount)
+      upsert_balance(entries: after_from, participant_id: r.to, delta_paid: r.amount, delta_paid_for: 0)
+    },
+  )
+  if Array.len(raw) == 0 {
+    raw
+  } else {
+    sort_balances_by_id_loop(arr: raw, idx: 0)
+  }
+}
+
+struct NetBalance {
+  participant_id: Text,
+  total: Int,
+}
+  invariant !Text.is_empty(self.participant_id) && -2_000_000_000_000 <= self.total && self.total <= 2_000_000_000_000 && self.total != 0
+
+fn compare_for_reimbursement(
+  a: NetBalance,
+  b: NetBalance,
+) -> Int
+  uses {}
+= if a.total > 0 && b.total < 0 {
+  -1
+} else if b.total > 0 && a.total < 0 {
+  1
+} else {
+  Text.compare_utf16(lhs: a.participant_id, rhs: b.participant_id)
+}
+
+fn insert_net_sorted(
+  arr: Array(NetBalance),
+  pos: Int,
+  val: NetBalance,
+) -> Array(NetBalance)
+  uses {}
+= if pos <= 0 {
+  Array.set(arr, 0, value: val)
+} else {
+  let prev = Array.get(arr, pos - 1)
+  if compare_for_reimbursement(a: prev, b: val) <= 0 {
+    Array.set(arr, pos, value: val)
+  } else {
+    let shifted = Array.set(arr, pos, value: prev)
+    insert_net_sorted(arr: shifted, pos: pos - 1, val: val)
+  }
+}
+
+fn sort_net_loop(
+  arr: Array(NetBalance),
+  idx: Int,
+) -> Array(NetBalance)
+  uses {}
+= if idx >= Array.len(arr) {
+  arr
+} else {
+  let val = Array.get(arr, idx)
+  let next = insert_net_sorted(arr: arr, pos: idx, val: val)
+  sort_net_loop(arr: next, idx: idx + 1)
+}
+
+fn settle_loop(
+  sorted: Array(NetBalance),
+  left: Int,
+  left_rem: Int,
+  right: Int,
+  right_rem: Int,
+  acc: Array(Reimbursement),
+) -> Array(Reimbursement)
+  uses {}
+= if left >= right || left_rem <= 0 || right_rem >= 0 {
+  acc
+} else {
+  let creditor = Array.get(sorted, left)
+  let debtor = Array.get(sorted, right)
+  if creditor.participant_id == debtor.participant_id {
+    acc
+  } else {
+    let debt = -right_rem
+    if left_rem > debt {
+      let tx = Reimbursement { from: debtor.participant_id, to: creditor.participant_id, amount: debt }
+      let next_acc = Array.push(acc, value: tx)
+      let next_right = right - 1
+      if left >= next_right {
+        next_acc
+      } else {
+        settle_loop(sorted: sorted, left: left, left_rem: left_rem - debt, right: next_right, right_rem: Array.get(sorted, next_right).total, acc: next_acc)
+      }
+    } else if left_rem < debt {
+      let tx = Reimbursement { from: debtor.participant_id, to: creditor.participant_id, amount: left_rem }
+      let next_acc = Array.push(acc, value: tx)
+      let next_left = left + 1
+      if next_left >= right {
+        next_acc
+      } else {
+        settle_loop(sorted: sorted, left: next_left, left_rem: Array.get(sorted, next_left).total, right: right, right_rem: right_rem + left_rem, acc: next_acc)
+      }
+    } else {
+      let tx = Reimbursement { from: debtor.participant_id, to: creditor.participant_id, amount: left_rem }
+      let next_acc = Array.push(acc, value: tx)
+      let next_left = left + 1
+      let next_right = right - 1
+      if next_left >= next_right {
+        next_acc
+      } else {
+        settle_loop(sorted: sorted, left: next_left, left_rem: Array.get(sorted, next_left).total, right: next_right, right_rem: Array.get(sorted, next_right).total, acc: next_acc)
+      }
+    }
+  }
+}
+
+-- Matches upstream `getSuggestedReimbursements(balances)`.
+pub export fn get_suggested_reimbursements(
+  balances: Array(BalanceEntry),
+) -> Array(Reimbursement)
+  uses {}
+  requires Array.len(balances) <= 200
+= {
+  let empty_net: Array(NetBalance) = []
+  let non_zero = Array.fold(
+    balances,
+    init: empty_net,
+    step: fn(acc, b) => if b.total != 0 {
+      Array.push(acc, value: NetBalance { participant_id: b.participant_id, total: b.total })
+    } else {
+      acc
+    },
+  )
+  let n = Array.len(non_zero)
+  if n < 2 {
+    []
+  } else {
+    let sorted = sort_net_loop(arr: non_zero, idx: 0)
+    let first = Array.get(sorted, 0)
+    let last = Array.get(sorted, n - 1)
+    settle_loop(sorted: sorted, left: 0, left_rem: first.total, right: n - 1, right_rem: last.total, acc: [])
+  }
+}
+
+-- Exact sum of all `total` fields in `balances`.
+pub export fn sum_balance_totals(
+  balances: Array(BalanceEntry),
+) -> Int
+  uses {}
+  requires Array.len(balances) <= 200
+= Array.fold(balances, init: 0, step: fn(acc, b) => acc + b.total)

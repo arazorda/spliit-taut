@@ -1,0 +1,176 @@
+-- Spliit in Taut — Spliit.Shares (Milestone 1)
+-- Audited L1, realm shared DTO facade over the 100% bare Z3-proved `Spliit.SharesMath`
+-- mathematical kernel (see PORTING_GAPS.md GAP-004, GAP-007, GAP-008).
+module Spliit.Shares
+level L1
+realm shared
+
+import Core.Array
+import Core.Int
+import Core.Option
+import Core.Text
+import Spliit.SharesMath
+
+pub type SplitMode =
+  | Evenly
+  | ByShares
+  | ByPercentage
+  | ByAmount
+
+pub struct ShareEntry {
+  participant_id: Text,
+  shares: Int,
+}
+  invariant !Text.is_empty(self.participant_id) && 0 <= self.shares && self.shares <= 1_000_000_000
+
+pub struct AllocatedShare {
+  participant_id: Text,
+  amount: Int,
+}
+  invariant !Text.is_empty(self.participant_id) && -100_000_000_000 <= self.amount && self.amount <= 100_000_000_000
+
+pub export fn hash_fnv1a_32(
+  value: Text,
+) -> Int
+  uses {}
+= Spliit.SharesMath.hash_fnv1a_32_scalars(cps: Text.scalars(value))
+
+pub export fn distribute_amount(
+  amount: Int,
+  count: Int,
+) -> Array(Int)
+  uses {}
+  requires -1_000_000_000 <= amount && amount <= 1_000_000_000
+  requires 0 <= count && count <= 100
+= Spliit.SharesMath.distribute_amount(amount: amount, count: count)
+
+fn insert_entry_sorted(
+  arr: Array(ShareEntry),
+  pos: Int,
+  val: ShareEntry,
+) -> Array(ShareEntry)
+  uses {}
+= if pos <= 0 {
+  Array.set(arr, 0, value: val)
+} else {
+  let prev = Array.get(arr, pos - 1)
+  if Text.compare_utf16(lhs: prev.participant_id, rhs: val.participant_id) <= 0 {
+    Array.set(arr, pos, value: val)
+  } else {
+    let shifted = Array.set(arr, pos, value: prev)
+    insert_entry_sorted(arr: shifted, pos: pos - 1, val: val)
+  }
+}
+
+fn sort_entries_loop(
+  arr: Array(ShareEntry),
+  idx: Int,
+) -> Array(ShareEntry)
+  uses {}
+= if idx >= Array.len(arr) {
+  arr
+} else {
+  let val = Array.get(arr, idx)
+  let next_arr = insert_entry_sorted(arr: arr, pos: idx, val: val)
+  sort_entries_loop(arr: next_arr, idx: idx + 1)
+}
+
+fn extract_weights(
+  split_mode: SplitMode,
+  entries: Array(ShareEntry),
+) -> Array(Int)
+  uses {}
+= {
+  let empty: Array(Int) = []
+  Array.fold(
+    entries,
+    init: empty,
+    step: fn(acc, entry) => {
+      let w = match split_mode {
+        Evenly => 1,
+        ByShares => entry.shares,
+        ByPercentage => entry.shares,
+        ByAmount => entry.shares,
+      }
+      Array.push(acc, value: w)
+    },
+  )
+}
+
+fn zip_allocated_loop(
+  entries: Array(ShareEntry),
+  amounts: Array(Int),
+  idx: Int,
+  acc: Array(AllocatedShare),
+) -> Array(AllocatedShare)
+  uses {}
+= if idx >= Array.len(entries) {
+  acc
+} else {
+  let entry = Array.get(entries, idx)
+  let amt = Array.get(amounts, idx)
+  let item = AllocatedShare { participant_id: entry.participant_id, amount: amt }
+  zip_allocated_loop(entries: entries, amounts: amounts, idx: idx + 1, acc: Array.push(acc, value: item))
+}
+
+-- Matches upstream `getExpenseShares(expense)` in deterministic UTF-16 participant order.
+pub export fn get_expense_shares(
+  expense_id: Option(Text),
+  amount: Int,
+  split_mode: SplitMode,
+  paid_for: Array(ShareEntry),
+) -> Array(AllocatedShare)
+  uses {}
+  requires -1_000_000_000 <= amount && amount <= 1_000_000_000
+  requires Array.len(paid_for) <= 100
+= {
+  let n = Array.len(paid_for)
+  if n == 0 {
+    []
+  } else {
+    let sorted = sort_entries_loop(arr: paid_for, idx: 0)
+    let weights = extract_weights(split_mode: split_mode, entries: sorted)
+    let offset = match expense_id {
+      None => 0,
+      Some(id) => if Text.is_empty(id) {
+        0
+      } else {
+        Spliit.SharesMath.hash_fnv1a_32_scalars(cps: Text.scalars(id)) % n
+      },
+    }
+    let w_sum = Spliit.SharesMath.sum_weights(weights: weights)
+    let amounts = if w_sum == 0 {
+      Spliit.SharesMath.apportion_zeros(weights: weights)
+    } else {
+      Spliit.SharesMath.apportion_positive_weights(amount: amount, weights: weights, offset: offset)
+    }
+    zip_allocated_loop(entries: sorted, amounts: amounts, idx: 0, acc: [])
+  }
+}
+
+-- Matches upstream `getParticipantShare(participantId, expense)`.
+pub export fn get_participant_share(
+  participant_id: Option(Text),
+  expense_id: Option(Text),
+  amount: Int,
+  split_mode: SplitMode,
+  paid_for: Array(ShareEntry),
+) -> Int
+  uses {}
+  requires -1_000_000_000 <= amount && amount <= 1_000_000_000
+  requires Array.len(paid_for) <= 100
+= match participant_id {
+  None => 0,
+  Some(target_id) => {
+    let shares = get_expense_shares(expense_id: expense_id, amount: amount, split_mode: split_mode, paid_for: paid_for)
+    Array.fold(
+      shares,
+      init: 0,
+      step: fn(acc, item) => if item.participant_id == target_id {
+        item.amount
+      } else {
+        acc
+      },
+    )
+  },
+}

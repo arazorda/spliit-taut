@@ -1,0 +1,192 @@
+-- Spliit in Taut — Spliit.Currency (Milestone 1)
+-- Pure L3, realm shared exact multi-currency conversion matching upstream
+-- `src/lib/currency-conversion.ts` (`convertToGroupCurrency`, `convertToOriginalCurrency`),
+-- upgraded from IEEE-754 floats to exact fixed-scale `Decimal53` and overflow-checked
+-- exact rational minor-unit arithmetic (zero float drift, zero NaN/Infinity).
+module Spliit.Currency
+level L3
+realm shared
+
+import Core.Decimal
+import Core.Int
+
+-- Exchange rate: "1 original currency unit = rate group currency units" (6 decimal places).
+-- Upper bound 100_000.000000d guarantees `MajorAmount2 * ExchangeRate` never overflows Decimal53(2).
+pub domain ExchangeRate = Decimal53(6) in 0.000001d..=100_000.000000d
+
+-- Signed currency amount in major units at scale 2 (EUR, USD, THB, GBP, etc.).
+pub domain MajorAmount2 = Decimal53(2) in -10_000_000.00d..=10_000_000.00d
+
+-- Supported ISO-4217 minor-unit decimal digits (0 = JPY/KRW, 2 = USD/EUR/THB, 3 = KWD/BHD).
+pub domain DecimalDigits = Int in 0..=4
+
+pub error CurrencyError =
+  | NonPositiveRate
+  | OutOfBounds
+
+@complete
+pub fn pow10_digits(
+  digits: DecimalDigits,
+) -> Int
+  uses {}
+  ensures match outcome {
+    Ok(p) => p == (if digits == 0 {
+      1
+    } else if digits == 1 {
+      10
+    } else if digits == 2 {
+      100
+    } else if digits == 3 {
+      1_000
+    } else {
+      10_000
+    }),
+    Fail(_) => false,
+  }
+= if digits == 0 {
+  1
+} else if digits == 1 {
+  10
+} else if digits == 2 {
+  100
+} else if digits == 3 {
+  1_000
+} else {
+  10_000
+}
+
+-- Exact `Decimal53(2)` conversion from original currency to group currency (`HalfEven`).
+@complete
+pub export fn convert_to_group_dec2(
+  original: MajorAmount2,
+  rate: ExchangeRate,
+) -> Decimal53(2)
+  uses {}
+  ensures match outcome {
+    Ok(res) => res == Decimal.mul(original, rate, to: 2, round: HalfEven),
+    Fail(_) => false,
+  }
+= Decimal.mul(original, rate, to: 2, round: HalfEven)
+
+-- Exact `Decimal53(2)` conversion from group currency back to original currency (`HalfEven`).
+@complete
+pub export fn convert_to_original_dec2(
+  group_amount: MajorAmount2,
+  rate: ExchangeRate,
+) -> Decimal53(2)
+  uses {}
+  requires rate >= 0.000100d
+  ensures match outcome {
+    Ok(res) => res == Decimal.div(group_amount, divisor: rate, to: 2, round: HalfEven),
+    Fail(_) => false,
+  }
+= Decimal.div(group_amount, divisor: rate, to: 2, round: HalfEven)
+
+-- Exact integer round-half-away-from-zero for `numerator / denominator` (`denominator > 0`).
+pub fn round_half_away_from_zero(
+  numerator: Int,
+  denominator: Int,
+) -> Int
+  uses {}
+  requires denominator >= 1 && denominator <= 10_000_000_000
+  requires numerator >= -4_000_000_000_000_000 && numerator <= 4_000_000_000_000_000
+  ensures match outcome {
+    Ok(r) => -4_000_000_000_000_000 <= r && r <= 4_000_000_000_000_000 && ((numerator == 0 && r == 0) || (numerator > 0 && r >= 0 && r <= numerator) || (numerator < 0 && r <= 0 && r >= numerator)),
+    Fail(_) => false,
+  }
+= if numerator == 0 {
+  0
+} else if numerator > 0 {
+  let q = numerator / denominator
+  let rem = numerator - q * denominator
+  if rem * 2 >= denominator {
+    q + 1
+  } else {
+    q
+  }
+} else {
+  let abs_num = -numerator
+  let q = abs_num / denominator
+  let rem = abs_num - q * denominator
+  if rem * 2 >= denominator {
+    -(q + 1)
+  } else {
+    -q
+  }
+}
+
+-- Converts an expense amount in minor units of `original_digits` into minor units
+-- of `group_digits` using an exact scaled exchange rate `rate_micros` (rate * 1_000_000).
+-- Example: 130.21 EUR (`13021`, digits=2) at 1 EUR = 38.4 THB (`rate_micros = 38_400_000`,
+-- group_digits=2) -> `500006` (5000.06 THB).
+pub export fn convert_to_group_minor(
+  original_minor: Int,
+  original_digits: DecimalDigits,
+  group_digits: DecimalDigits,
+  rate_micros: Int,
+) -> Int
+  fails CurrencyError
+  uses {}
+  requires original_minor >= -1_000_000_000 && original_minor <= 1_000_000_000
+  ensures match outcome {
+    Ok(res) => rate_micros > 0 && rate_micros <= 100_000_000_000 && ((original_minor == 0 && res == 0) || (original_minor > 0 && res >= 0) || (original_minor < 0 && res <= 0)),
+    Fail(err) => (rate_micros <= 0 && err == NonPositiveRate) || (rate_micros > 0 && err == OutOfBounds),
+  }
+= {
+  if rate_micros <= 0 {
+    fail NonPositiveRate
+  }
+  if rate_micros > 100_000_000_000 {
+    fail OutOfBounds
+  }
+  let orig_scale = pow10_digits(digits: original_digits)
+  let grp_scale = pow10_digits(digits: group_digits)
+  let abs_orig = Int.abs(original_minor)
+  let max_orig_scaled = 4_000_000_000_000_000 / grp_scale
+  let max_orig_direct = max_orig_scaled / rate_micros
+  if abs_orig > max_orig_direct {
+    fail OutOfBounds
+  }
+  let numerator = original_minor * rate_micros * grp_scale
+  let denominator = orig_scale * 1_000_000
+  round_half_away_from_zero(numerator: numerator, denominator: denominator)
+}
+
+-- Converts a group-currency amount in minor units back to the original currency's
+-- minor units using `rate_micros` (rate * 1_000_000).
+-- Example: 5000.00 THB (`500000`, digits=2) at 1 EUR = 38.4 THB (`rate_micros = 38_400_000`,
+-- original_digits=2) -> `13021` (130.21 EUR).
+pub export fn convert_to_original_minor(
+  group_minor: Int,
+  group_digits: DecimalDigits,
+  original_digits: DecimalDigits,
+  rate_micros: Int,
+) -> Int
+  fails CurrencyError
+  uses {}
+  requires group_minor >= -1_000_000_000 && group_minor <= 1_000_000_000
+  ensures match outcome {
+    Ok(res) => rate_micros > 0 && rate_micros <= 10_000_000_000 && ((group_minor == 0 && res == 0) || (group_minor > 0 && res >= 0) || (group_minor < 0 && res <= 0)),
+    Fail(err) => (rate_micros <= 0 && err == NonPositiveRate) || (rate_micros > 0 && err == OutOfBounds),
+  }
+= {
+  if rate_micros <= 0 {
+    fail NonPositiveRate
+  }
+  if rate_micros > 10_000_000_000 {
+    fail OutOfBounds
+  }
+  let grp_scale = pow10_digits(digits: group_digits)
+  let orig_scale = pow10_digits(digits: original_digits)
+  let abs_grp = Int.abs(group_minor)
+  let denom = rate_micros * grp_scale
+  if denom > 10_000_000_000 {
+    fail OutOfBounds
+  }
+  let max_direct = 4_000_000_000 / orig_scale
+  if abs_grp > max_direct {
+    fail OutOfBounds
+  }
+  let numerator = group_minor * 1_000_000 * orig_scale
+  round_half_away_from_zero(numerator: numerator, denominator: denom)
+}

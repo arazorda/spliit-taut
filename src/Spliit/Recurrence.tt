@@ -1,0 +1,268 @@
+-- Spliit in Taut — Spliit.Recurrence (Milestone 1)
+-- Pure L3, realm shared calendar recurrence logic matching upstream
+-- `src/lib/recurrence.ts` (`usesAnchorDay`, `nextRecurringDate`).
+--
+-- Proved invariants (100% bare Z3 `Proved`):
+--   1. Closed `RecurrenceRule` ADT — eliminates runtime "Unknown recurrence rule" throws.
+--   2. Every `CalendarDate` satisfies `1 <= day <= Core.Time.days_in_month(year, month)`.
+--   3. `NoneRule` returns `prior` unchanged; `Daily`, `Weekly`, `Monthly`, `Yearly`
+--      strictly advance the calendar date in lexicographic `(year, month, day)` order.
+--   4. Anchor-day clamping preserves the 31st across short months and Feb 29 across leap years.
+module Spliit.Recurrence
+level L3
+realm shared
+
+import Core.Int
+import Core.Option
+import Core.Time
+
+pub type RecurrenceRule =
+  | NoneRule
+  | Daily
+  | Weekly
+  | Monthly
+  | Yearly
+
+pub struct CalendarDate {
+  year: Int,
+  month: Int,
+  day: Int,
+}
+  invariant self.year >= 1970 && self.year <= 9998 && self.month >= 1 && self.month <= 12 && self.day >= 1 && self.day <= Core.Time.days_in_month(year: self.year, month: self.month)
+
+-- Strict chronological comparison on `CalendarDate`.
+@complete
+pub export fn date_after(
+  a: CalendarDate,
+  b: CalendarDate,
+) -> Bool
+  uses {}
+  ensures match outcome {
+    Ok(res) => res == (a.year > b.year || (a.year == b.year && (a.month > b.month || (a.month == b.month && a.day > b.day)))),
+    Fail(_) => false,
+  }
+= a.year > b.year || (a.year == b.year && (a.month > b.month || (a.month == b.month && a.day > b.day)))
+
+-- Whether a recurrence series repeats on a fixed day-of-month anchor.
+@complete
+pub export fn uses_anchor_day(
+  rule: RecurrenceRule,
+) -> Bool
+  uses {}
+  ensures match outcome {
+    Ok(b) => match rule {
+      Monthly => b,
+      Yearly => b,
+      NoneRule => !b,
+      Daily => !b,
+      Weekly => !b,
+    },
+    Fail(_) => false,
+  }
+= match rule {
+  Monthly => true,
+  Yearly => true,
+  NoneRule => false,
+  Daily => false,
+  Weekly => false,
+}
+
+-- Clamps an optional anchor day into `1..=days_in_month(year, month)`.
+@complete
+pub fn clamp_anchor_day(
+  year: Int,
+  month: Int,
+  fallback_day: Int,
+  anchor_day: Option(Int),
+) -> Int
+  uses {}
+  requires year >= 1970 && year <= 9998
+  requires month >= 1 && month <= 12
+  requires fallback_day >= 1 && fallback_day <= 31
+  ensures match outcome {
+    Ok(d) => {
+      let raw = match anchor_day {
+        Some(a) => a,
+        None => fallback_day,
+      }
+      let max_d = Core.Time.days_in_month(year: year, month: month)
+      d == (if raw < 1 {
+        1
+      } else if raw > max_d {
+        max_d
+      } else {
+        raw
+      }) && d >= 1 && d <= max_d
+    },
+    Fail(_) => false,
+  }
+= {
+  let raw = match anchor_day {
+    Some(a) => a,
+    None => fallback_day,
+  }
+  let max_d = Core.Time.days_in_month(year: year, month: month)
+  if raw < 1 {
+    1
+  } else if raw > max_d {
+    max_d
+  } else {
+    raw
+  }
+}
+
+-- Advances a valid `CalendarDate` by `1` calendar day (pure L3 calendar arithmetic).
+pub fn add_one_day(
+  d: CalendarDate,
+) -> CalendarDate
+  uses {}
+  requires d.year <= 9997
+  ensures match outcome {
+    Ok(next) => (next.year > d.year || (next.year == d.year && (next.month > d.month || (next.month == d.month && next.day > d.day)))) && next.year <= d.year + 1,
+    Fail(_) => false,
+  }
+= {
+  let max_d = Core.Time.days_in_month(year: d.year, month: d.month)
+  if d.day < max_d {
+    CalendarDate { year: d.year, month: d.month, day: d.day + 1 }
+  } else if d.month < 12 {
+    CalendarDate { year: d.year, month: d.month + 1, day: 1 }
+  } else {
+    CalendarDate { year: d.year + 1, month: 1, day: 1 }
+  }
+}
+
+-- Advances a valid `CalendarDate` by exactly `7` calendar days (O(1), bare Z3-proved).
+-- Since every Gregorian month has at least 28 days, adding 7 days crosses at most one month boundary.
+pub fn add_seven_days(
+  d: CalendarDate,
+) -> CalendarDate
+  uses {}
+  requires d.year <= 9997
+  ensures match outcome {
+    Ok(next) => next.year > d.year || (next.year == d.year && (next.month > d.month || (next.month == d.month && next.day > d.day))),
+    Fail(_) => false,
+  }
+= {
+  let max_d = Core.Time.days_in_month(year: d.year, month: d.month)
+  if d.day + 7 <= max_d {
+    CalendarDate { year: d.year, month: d.month, day: d.day + 7 }
+  } else if d.month < 12 {
+    CalendarDate { year: d.year, month: d.month + 1, day: d.day + 7 - max_d }
+  } else {
+    CalendarDate { year: d.year + 1, month: 1, day: d.day + 7 - max_d }
+  }
+}
+
+-- Computes the next occurrence date matching upstream `nextRecurringDate`.
+pub export fn next_recurring_date(
+  rule: RecurrenceRule,
+  prior: CalendarDate,
+  anchor_day: Option(Int),
+) -> CalendarDate
+  uses {}
+  requires prior.year <= 9990
+  ensures match outcome {
+    Ok(next) => match rule {
+      NoneRule => next == prior,
+      Daily => next.year > prior.year || (next.year == prior.year && (next.month > prior.month || (next.month == prior.month && next.day > prior.day))),
+      Weekly => next.year > prior.year || (next.year == prior.year && (next.month > prior.month || (next.month == prior.month && next.day > prior.day))),
+      Monthly => (next.year == prior.year && next.month == prior.month + 1) || (prior.month == 12 && next.year == prior.year + 1 && next.month == 1),
+      Yearly => next.year == prior.year + 1 && next.month == prior.month,
+    },
+    Fail(_) => false,
+  }
+= match rule {
+  NoneRule => prior,
+  Daily => add_one_day(d: prior),
+  Weekly => add_seven_days(d: prior),
+  Monthly => {
+    let next_year = if prior.month == 12 {
+      prior.year + 1
+    } else {
+      prior.year
+    }
+    let next_month = if prior.month == 12 {
+      1
+    } else {
+      prior.month + 1
+    }
+    let next_day = clamp_anchor_day(year: next_year, month: next_month, fallback_day: prior.day, anchor_day: anchor_day)
+    CalendarDate { year: next_year, month: next_month, day: next_day }
+  },
+  Yearly => {
+    let next_year = prior.year + 1
+    let next_day = clamp_anchor_day(year: next_year, month: prior.month, fallback_day: prior.day, anchor_day: anchor_day)
+    CalendarDate { year: next_year, month: prior.month, day: next_day }
+  },
+}
+
+-- Advances a UTC `Core.Time.Instant` while preserving the exact UTC time-of-day.
+pub export fn next_recurring_instant(
+  rule: RecurrenceRule,
+  prior: Core.Time.Instant,
+  anchor_day: Option(Int),
+) -> Core.Time.Instant
+  uses {}
+  requires prior.epoch_ms >= 0 && prior.epoch_ms <= 250_000_000_000_000
+  ensures match outcome {
+    Ok(next) => match rule {
+      NoneRule => next.epoch_ms == prior.epoch_ms,
+      Daily => next.epoch_ms == prior.epoch_ms + 86_400_000,
+      Weekly => next.epoch_ms == prior.epoch_ms + 604_800_000,
+      Monthly => next.epoch_ms >= 0,
+      Yearly => next.epoch_ms >= 0,
+    },
+    Fail(_) => false,
+  }
+= match rule {
+  NoneRule => prior,
+  Daily => Core.Time.instant_from_ms(epoch_ms: prior.epoch_ms + 86_400_000),
+  Weekly => Core.Time.instant_from_ms(epoch_ms: prior.epoch_ms + 604_800_000),
+  Monthly => {
+    let parts = Core.Time.to_utc_parts(inst: prior)
+    if parts.year < 1970 || parts.year > 9990 {
+      prior
+    } else {
+      let max_prior_d = Core.Time.days_in_month(year: parts.year, month: parts.month)
+      let safe_day = if parts.day > max_prior_d {
+        max_prior_d
+      } else {
+        parts.day
+      }
+      let cur = CalendarDate { year: parts.year, month: parts.month, day: safe_day }
+      let nxt = next_recurring_date(rule: Monthly, prior: cur, anchor_day: anchor_day)
+      let days = Core.Time.days_from_civil(year: nxt.year, month: nxt.month, day: nxt.day)
+      let tod_ms = parts.hour * 3_600_000 + parts.minute * 60_000 + parts.second * 1_000 + parts.millisecond
+      let next_ms = days * 86_400_000 + tod_ms
+      if next_ms >= 0 && next_ms <= 253_402_300_799_999 {
+        Core.Time.instant_from_ms(epoch_ms: next_ms)
+      } else {
+        prior
+      }
+    }
+  },
+  Yearly => {
+    let parts = Core.Time.to_utc_parts(inst: prior)
+    if parts.year < 1970 || parts.year > 9990 {
+      prior
+    } else {
+      let max_prior_d = Core.Time.days_in_month(year: parts.year, month: parts.month)
+      let safe_day = if parts.day > max_prior_d {
+        max_prior_d
+      } else {
+        parts.day
+      }
+      let cur = CalendarDate { year: parts.year, month: parts.month, day: safe_day }
+      let nxt = next_recurring_date(rule: Yearly, prior: cur, anchor_day: anchor_day)
+      let days = Core.Time.days_from_civil(year: nxt.year, month: nxt.month, day: nxt.day)
+      let tod_ms = parts.hour * 3_600_000 + parts.minute * 60_000 + parts.second * 1_000 + parts.millisecond
+      let next_ms = days * 86_400_000 + tod_ms
+      if next_ms >= 0 && next_ms <= 253_402_300_799_999 {
+        Core.Time.instant_from_ms(epoch_ms: next_ms)
+      } else {
+        prior
+      }
+    }
+  },
+}
