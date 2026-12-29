@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { sim_reset_db } from "../dist/Spliit.CronJobs.mjs";
-import { createSpliitApp } from "../server/app.ts";
+import { createSpliitApp } from "../server/server.mjs";
 
 const runtimeName =
   typeof (globalThis as { Bun?: { version: string } }).Bun !== "undefined"

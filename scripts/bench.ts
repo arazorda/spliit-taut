@@ -11,7 +11,7 @@ import { performance } from "node:perf_hooks";
 import { gzipSync } from "node:zlib";
 import { get_balances, get_suggested_reimbursements } from "../dist/Spliit.Balances.mjs";
 import { sim_reset_db } from "../dist/Spliit.CronJobs.mjs";
-import { createSpliitApp } from "../server/app.ts";
+import { createSpliitApp } from "../server/server.mjs";
 
 const runtimeName =
   typeof (globalThis as { Bun?: { version: string } }).Bun !== "undefined"

@@ -11,17 +11,20 @@
     "verify": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; \"$TAUTC\" --std-dir \"$STD\" verify --ci .",
     "build:js": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; rm -rf dist && \"$TAUTC\" --std-dir \"$STD\" build --js --opt --out dist . && cp ../taut/packages/taut-sql-pg/runtime/taut_pg.mjs ../taut/packages/taut-cron/runtime/taut_cron.mjs ../taut/packages/taut-prom/runtime/taut_prom.mjs ../taut/packages/taut-otel/runtime/otel_server.mjs ../taut/std/runtime/_taut_http_server.mjs ../taut/std/runtime/_taut_rpc.mjs dist/",
     "build:spa": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; rm -rf dist-spa && \"$TAUTC\" --std-dir \"$STD\" build --spa --opt --no-sourcemap --out dist-spa .",
-    "dev": "bun run server/start.ts",
+    "dev": "bun run server/start.mjs",
     "bench": "bun run scripts/bench.ts && node scripts/bench.ts",
     "demo:safety": "node scripts/ai-safety-demo.mjs",
     "check:sql:bun": "bun run scripts/check-sql.mjs",
     "check:sql:node": "node scripts/check-sql.mjs",
     "check:sql": "bun run check:sql:bun && bun run check:sql:node",
+    "test:taut:bun": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; \"$TAUTC\" --std-dir \"$STD\" test --runtime bun .",
+    "test:taut:node": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; \"$TAUTC\" --std-dir \"$STD\" test --runtime node .",
+    "test:taut": "bun run test:taut:bun && bun run test:taut:node",
     "test:bun": "bun run test/CoreParity.test.ts && bun run test/TotalsSchemasParity.test.ts && bun run test/StoreCron.test.ts && bun run test/ServerApi.test.ts",
     "test:node": "node test/CoreParity.test.ts && node test/TotalsSchemasParity.test.ts && node test/StoreCron.test.ts && node test/ServerApi.test.ts",
     "test:pg18": "bun run test/LivePg18.test.ts",
     "test:e2e": "bun run test/UiE2E.test.ts",
-    "test": "bun run test:bun && bun run test:node && bun run test:pg18 && bun run test:e2e",
+    "test": "bun run test:taut && bun run test:bun && bun run test:node && bun run test:pg18 && bun run test:e2e",
     "ci": "bun run fmt:check && bun run check && bun run verify && bun run build:js && bun run build:spa && bun run check:sql && bun run test"
   }
 }

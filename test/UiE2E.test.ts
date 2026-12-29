@@ -19,7 +19,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { sim_reset_db } from "../dist/Spliit.CronJobs.mjs";
-import { createSpliitApp } from "../server/app.ts";
+import { createSpliitApp } from "../server/server.mjs";
 
 const CHROME_CANDIDATES = [
   process.env.CHROME_BIN,

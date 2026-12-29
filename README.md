@@ -50,12 +50,15 @@ src/Spliit/
 ├── CronJobs.tt          (L1, server)  Fenced recurring & purge runners + SimPg/LivePg harness
 ├── Export.tt            (L1, server)  RFC-4180 CSV & JSON group exports
 ├── Api.tt               (L1, server)  19 core procedures + constant-time & Prom/OTel gates
+├── HttpContract.tt      (L1, shared)  Shared wire DTOs (ready for native `remote fn` once GAP-017 lands)
+├── ServerApp.tt         (L1, server)  Pure-Taut UI bundle & route service
 ├── UiApi.tt             (L1, client)  Typed browser Fetch client (<Type>.schema codecs)
-└── UiApp.tt             (L1, client)  Native 0 B React Direct Block-DOM SPA
+├── UiApp.tt             (L1, client)  Native 0 B React Direct Block-DOM SPA
+└── Tests.tt             (L1, shared)  12 native `.tt` tests executed directly via `tautc test`
 
 server/
-├── app.ts               Fetch HTTP server (19 routes, exports, health, /metrics, OTel, SPA)
-└── start.ts             Local launcher (`bun run dev`, supports `DATABASE_URL` or `SimPg`)
+├── server.mjs           Minimal JS runtime host shim (0 TS, 0 domain logic; see GAP-017 & GAP-018)
+└── start.mjs            Local launcher (`bun run dev`, supports `DATABASE_URL` or `SimPg`)
 
 test/
 ├── CoreParity.test.ts          13/13 M1 parity & hostile-JS checks (Bun + Node)

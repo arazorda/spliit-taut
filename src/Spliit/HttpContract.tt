@@ -1,0 +1,102 @@
+-- Spliit in Taut — Spliit.HttpContract (Shared Wire DTOs, realm shared)
+-- Single source of truth for wire DTOs shared between `Spliit.ServerApp`
+-- (`realm server`) and `Spliit.UiApi` / `Spliit.UiApp` (`realm client`).
+-- Ready for native `pub remote fn` HTTP route declarations as soon as GAP-017
+-- (`Host` excluded from wire-visible capabilities on `remote fn`) lands.
+module Spliit.HttpContract
+level L1
+realm shared
+
+import Core.Array
+import Core.Option
+
+pub struct UiParticipant {
+  id: Text,
+  name: Text,
+}
+
+pub struct UiExpense {
+  id: Text,
+  title: Text,
+  amount: Int,
+  date_iso: Text,
+  paid_by_id: Text,
+  paid_by_name: Text,
+  category_name: Text,
+  split_mode: Text,
+  is_reimbursement: Bool,
+  recurrence_rule: Text,
+}
+
+pub struct UiBalance {
+  participant_id: Text,
+  participant_name: Text,
+  paid: Int,
+  paid_for: Int,
+  total: Int,
+}
+
+pub struct UiReimbursement {
+  from_id: Text,
+  from_name: Text,
+  to_id: Text,
+  to_name: Text,
+  amount: Int,
+}
+
+pub struct UiCategoryStat {
+  category_id: Int,
+  name: Text,
+  total: Int,
+  count: Int,
+}
+
+pub struct UiActivity {
+  id: Text,
+  activity_type: Text,
+  summary: Text,
+  time_ms: Int,
+}
+
+pub struct UiGroupBundle {
+  group_id: Text,
+  name: Text,
+  information: Text,
+  currency: Text,
+  delete_at_ms: Int,
+  participants: Array(UiParticipant),
+  expenses: Array(UiExpense),
+  balances: Array(UiBalance),
+  reimbursements: Array(UiReimbursement),
+  total_spending: Int,
+  estimated_monthly_recurring: Int,
+  estimated_yearly_recurring: Int,
+  by_category: Array(UiCategoryStat),
+  activities: Array(UiActivity),
+}
+
+pub struct CreateGroupPayload {
+  name: Text,
+  currency: Text,
+  participant_names: Array(Text),
+}
+
+pub struct CreateExpensePayload {
+  title: Text,
+  amount: Int,
+  paid_by: Text,
+  date_iso: Text,
+  category_id: Int,
+  split_mode: Text,
+  is_reimbursement: Bool,
+  recurrence_rule: Text,
+  paid_for_ids: Array(Text),
+}
+
+pub struct ScheduleDeletePayload {
+  group_name: Text,
+}
+
+pub struct RestorePayload {
+  confirm: Bool,
+}

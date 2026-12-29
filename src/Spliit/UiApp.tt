@@ -16,6 +16,7 @@ import Core.Option
 import Core.Outcome
 import Core.Text
 import Spliit.ExportMath
+import Spliit.HttpContract
 import Spliit.SharesMath
 import Spliit.UiApi
 import Spliit.UiMachine
@@ -36,7 +37,7 @@ pub type ClientOp =
 pub struct State {
   screen: Spliit.UiMachine.UiScreen,
   active_tab: Spliit.UiMachine.SpliitTab,
-  bundle: Std.Ui.Resource.Resource(Spliit.UiApi.UiGroupBundle, Text),
+  bundle: Std.Ui.Resource.Resource(Spliit.HttpContract.UiGroupBundle, Text),
   pending: Std.Ui.Pending.Stack(ClientOp),
   -- Create Group form fields
   group_name_input: Text,
@@ -79,13 +80,13 @@ pub type UiMsg =
   | ClickRestoreGroup
 
 pub type ServerMsg =
-  | BundleLoaded(Spliit.UiApi.UiGroupBundle, Int)
+  | BundleLoaded(Spliit.HttpContract.UiGroupBundle, Int)
   | RequestFailed(Text, Int)
 
 pub type Cmd =
   | CmdLoadGroup(Text, Text)
-  | CmdCreateGroup(Spliit.UiApi.CreateGroupPayload, Std.Ui.OpKey.OpKey)
-  | CmdCreateExpense(Text, Spliit.UiApi.CreateExpensePayload, Std.Ui.OpKey.OpKey)
+  | CmdCreateGroup(Spliit.HttpContract.CreateGroupPayload, Std.Ui.OpKey.OpKey)
+  | CmdCreateExpense(Text, Spliit.HttpContract.CreateExpensePayload, Std.Ui.OpKey.OpKey)
   | CmdDeleteExpense(Text, Text, Std.Ui.OpKey.OpKey)
   | CmdScheduleDelete(Text, Text, Std.Ui.OpKey.OpKey)
   | CmdRestoreGroup(Text, Std.Ui.OpKey.OpKey)
@@ -152,7 +153,7 @@ fn current_group_id(
 }
 
 fn all_participant_ids(
-  parts: Array(Spliit.UiApi.UiParticipant),
+  parts: Array(Spliit.HttpContract.UiParticipant),
 ) -> Array(Text)
   uses {}
 = {
@@ -161,7 +162,7 @@ fn all_participant_ids(
 }
 
 fn first_participant_id(
-  parts: Array(Spliit.UiApi.UiParticipant),
+  parts: Array(Spliit.HttpContract.UiParticipant),
 ) -> Text
   uses {}
 = if Array.len(parts) > 0 {
@@ -174,7 +175,7 @@ fn first_participant_id(
 fn compute_even_preview_text(
   currency: Text,
   amount_cents: Int,
-  parts: Array(Spliit.UiApi.UiParticipant),
+  parts: Array(Spliit.HttpContract.UiParticipant),
 ) -> Text
   uses {}
 = {
@@ -231,7 +232,7 @@ fn on_ui(
   UiMsg.EditParticipantsCsv(v) => (State { ..s, participants_csv: v }, []),
   UiMsg.SubmitCreateGroup => {
     let (next_p, key) = Std.Ui.Pending.add(s.pending, ClientOp.OpCreateGroup)
-    let payload = Spliit.UiApi.CreateGroupPayload { name: s.group_name_input, currency: s.group_currency_input, participant_names: parse_participant_names(raw_csv: s.participants_csv) }
+    let payload = Spliit.HttpContract.CreateGroupPayload { name: s.group_name_input, currency: s.group_currency_input, participant_names: parse_participant_names(raw_csv: s.participants_csv) }
     (State { ..s, pending: next_p, status_banner: "Creating group..." }, [Cmd.CmdCreateGroup(payload, key)])
   },
   UiMsg.EditSearch(q) => (State { ..s, search_query: q }, []),
@@ -258,7 +259,7 @@ fn on_ui(
         } else {
           s.exp_paid_by
         }
-        let payload = Spliit.UiApi.CreateExpensePayload { title: s.exp_title, amount: s.exp_amount_cents, paid_by: payer, date_iso: s.exp_date_iso, category_id: 9, split_mode: "Evenly", is_reimbursement: false, recurrence_rule: s.exp_recurrence, paid_for_ids: all_participant_ids(parts: value.participants) }
+        let payload = Spliit.HttpContract.CreateExpensePayload { title: s.exp_title, amount: s.exp_amount_cents, paid_by: payer, date_iso: s.exp_date_iso, category_id: 9, split_mode: "Evenly", is_reimbursement: false, recurrence_rule: s.exp_recurrence, paid_for_ids: all_participant_ids(parts: value.participants) }
         (State { ..s, pending: next_p, status_banner: "Saving expense..." }, [Cmd.CmdCreateExpense(gid, payload, key)])
       },
       Std.Ui.Resource.Resource.Loading => (s, []),
@@ -273,7 +274,7 @@ fn on_ui(
   UiMsg.ClickReimburse(from_id, to_id, amount) => {
     let gid = current_group_id(s: s)
     let (next_p, key) = Std.Ui.Pending.add(s.pending, ClientOp.OpCreateExpense)
-    let payload = Spliit.UiApi.CreateExpensePayload { title: "Reimbursement", amount: amount, paid_by: from_id, date_iso: s.exp_date_iso, category_id: 1, split_mode: "Evenly", is_reimbursement: true, recurrence_rule: "NoneRule", paid_for_ids: [to_id] }
+    let payload = Spliit.HttpContract.CreateExpensePayload { title: "Reimbursement", amount: amount, paid_by: from_id, date_iso: s.exp_date_iso, category_id: 1, split_mode: "Evenly", is_reimbursement: true, recurrence_rule: "NoneRule", paid_for_ids: [to_id] }
     (State { ..s, pending: next_p, status_banner: "Recording reimbursement..." }, [Cmd.CmdCreateExpense(gid, payload, key)])
   },
   UiMsg.EditDeleteConfirm(v) => (State { ..s, delete_confirm_name: v }, []),
@@ -362,12 +363,12 @@ type ViewScreen =
   | ShowHome
   | ShowLoading
   | ShowError(Text)
-  | ShowAddExpense(Spliit.UiApi.UiGroupBundle)
-  | ShowGroupExpenses(Spliit.UiApi.UiGroupBundle)
-  | ShowGroupBalances(Spliit.UiApi.UiGroupBundle)
-  | ShowGroupStats(Spliit.UiApi.UiGroupBundle)
-  | ShowGroupActivity(Spliit.UiApi.UiGroupBundle)
-  | ShowGroupSettings(Spliit.UiApi.UiGroupBundle)
+  | ShowAddExpense(Spliit.HttpContract.UiGroupBundle)
+  | ShowGroupExpenses(Spliit.HttpContract.UiGroupBundle)
+  | ShowGroupBalances(Spliit.HttpContract.UiGroupBundle)
+  | ShowGroupStats(Spliit.HttpContract.UiGroupBundle)
+  | ShowGroupActivity(Spliit.HttpContract.UiGroupBundle)
+  | ShowGroupSettings(Spliit.HttpContract.UiGroupBundle)
 
 fn compute_view_screen(
   s: State,

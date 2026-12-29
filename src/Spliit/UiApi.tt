@@ -1,13 +1,13 @@
 -- Spliit in Taut — Spliit.UiApi (Milestone 4, level L1, realm client)
 -- Typed browser HTTP client (`Std.Http` + `Std.Host.ClientHttp.LiveHttp` +
--- `<Type>.schema` wire codecs) talking to the Milestone 3 Spliit HTTP server.
+-- `<Type>.schema` wire codecs) sharing DTOs directly with `Spliit.HttpContract`.
 module Spliit.UiApi
 level L1
 realm client
 
-import Core.Array
 import Core.Option
 import Core.Outcome
+import Spliit.HttpContract
 import Std.Host.ClientHttp
 import Std.Http
 import Std.Ui.OpKey
@@ -17,97 +17,6 @@ pub error UiApiError =
   | NotFound
   | Conflict
   | ServerFailed
-
-pub struct UiParticipant {
-  id: Text,
-  name: Text,
-}
-
-pub struct UiExpense {
-  id: Text,
-  title: Text,
-  amount: Int,
-  date_iso: Text,
-  paid_by_id: Text,
-  paid_by_name: Text,
-  category_name: Text,
-  split_mode: Text,
-  is_reimbursement: Bool,
-  recurrence_rule: Text,
-}
-
-pub struct UiBalance {
-  participant_id: Text,
-  participant_name: Text,
-  paid: Int,
-  paid_for: Int,
-  total: Int,
-}
-
-pub struct UiReimbursement {
-  from_id: Text,
-  from_name: Text,
-  to_id: Text,
-  to_name: Text,
-  amount: Int,
-}
-
-pub struct UiCategoryStat {
-  category_id: Int,
-  name: Text,
-  total: Int,
-  count: Int,
-}
-
-pub struct UiActivity {
-  id: Text,
-  activity_type: Text,
-  summary: Text,
-  time_ms: Int,
-}
-
-pub struct UiGroupBundle {
-  group_id: Text,
-  name: Text,
-  information: Text,
-  currency: Text,
-  delete_at_ms: Int,
-  participants: Array(UiParticipant),
-  expenses: Array(UiExpense),
-  balances: Array(UiBalance),
-  reimbursements: Array(UiReimbursement),
-  total_spending: Int,
-  estimated_monthly_recurring: Int,
-  estimated_yearly_recurring: Int,
-  by_category: Array(UiCategoryStat),
-  activities: Array(UiActivity),
-}
-
-pub struct CreateGroupPayload {
-  name: Text,
-  currency: Text,
-  participant_names: Array(Text),
-}
-
-pub struct CreateExpensePayload {
-  title: Text,
-  amount: Int,
-  paid_by: Text,
-  date_iso: Text,
-  category_id: Int,
-  split_mode: Text,
-  is_reimbursement: Bool,
-  recurrence_rule: Text,
-  paid_for_ids: Array(Text),
-}
-
-pub struct ScheduleDeletePayload {
-  group_name: Text,
-}
-
-pub struct RestorePayload {
-  confirm: Bool,
-}
 
 fn map_http_status(
   code: Int,
@@ -128,7 +37,7 @@ fn map_http_status(
 pub fn fetch_group_bundle(
   group_id: Text,
   search: Text,
-) -> Outcome(UiGroupBundle, Std.Http.HttpError(UiApiError))
+) -> Outcome(Spliit.HttpContract.UiGroupBundle, Std.Http.HttpError(UiApiError))
   uses { Host, Async }
 = with_layer(
   Std.Host.ClientHttp.LiveHttp,
@@ -138,34 +47,34 @@ pub fn fetch_group_bundle(
     } else {
       "/api/ui/groups/" ++ group_id ++ "?search=" ++ search
     }
-    Std.Http.get(url: url, headers: [], timeout_ms: 8000, decode: UiGroupBundle.schema, status_err: map_http_status).await
+    Std.Http.get(url: url, headers: [], timeout_ms: 8000, decode: Spliit.HttpContract.UiGroupBundle.schema, status_err: map_http_status).await
   },
 )
 
 pub fn post_create_group(
-  payload: CreateGroupPayload,
+  payload: Spliit.HttpContract.CreateGroupPayload,
   key: Std.Ui.OpKey.OpKey,
-) -> Outcome(UiGroupBundle, Std.Http.HttpError(UiApiError))
+) -> Outcome(Spliit.HttpContract.UiGroupBundle, Std.Http.HttpError(UiApiError))
   uses { Host, Async }
 = with_layer(
   Std.Host.ClientHttp.LiveHttp,
   fn() => {
-    let body = Std.Http.encode_json(schema: CreateGroupPayload.schema, value: payload)
-    Std.Http.post(url: "/api/ui/groups", headers: [("content-type", "application/json")], body: Core.Option.Option.Some(body), idempotency_key: Core.Option.Option.Some(key), timeout_ms: 8000, decode: UiGroupBundle.schema, status_err: map_http_status).await
+    let body = Std.Http.encode_json(schema: Spliit.HttpContract.CreateGroupPayload.schema, value: payload)
+    Std.Http.post(url: "/api/ui/groups", headers: [("content-type", "application/json")], body: Core.Option.Option.Some(body), idempotency_key: Core.Option.Option.Some(key), timeout_ms: 8000, decode: Spliit.HttpContract.UiGroupBundle.schema, status_err: map_http_status).await
   },
 )
 
 pub fn post_create_expense(
   group_id: Text,
-  payload: CreateExpensePayload,
+  payload: Spliit.HttpContract.CreateExpensePayload,
   key: Std.Ui.OpKey.OpKey,
-) -> Outcome(UiGroupBundle, Std.Http.HttpError(UiApiError))
+) -> Outcome(Spliit.HttpContract.UiGroupBundle, Std.Http.HttpError(UiApiError))
   uses { Host, Async }
 = with_layer(
   Std.Host.ClientHttp.LiveHttp,
   fn() => {
-    let body = Std.Http.encode_json(schema: CreateExpensePayload.schema, value: payload)
-    Std.Http.post(url: "/api/ui/groups/" ++ group_id ++ "/expenses", headers: [("content-type", "application/json")], body: Core.Option.Option.Some(body), idempotency_key: Core.Option.Option.Some(key), timeout_ms: 8000, decode: UiGroupBundle.schema, status_err: map_http_status).await
+    let body = Std.Http.encode_json(schema: Spliit.HttpContract.CreateExpensePayload.schema, value: payload)
+    Std.Http.post(url: "/api/ui/groups/" ++ group_id ++ "/expenses", headers: [("content-type", "application/json")], body: Core.Option.Option.Some(body), idempotency_key: Core.Option.Option.Some(key), timeout_ms: 8000, decode: Spliit.HttpContract.UiGroupBundle.schema, status_err: map_http_status).await
   },
 )
 
@@ -173,33 +82,33 @@ pub fn post_delete_expense(
   group_id: Text,
   expense_id: Text,
   key: Std.Ui.OpKey.OpKey,
-) -> Outcome(UiGroupBundle, Std.Http.HttpError(UiApiError))
+) -> Outcome(Spliit.HttpContract.UiGroupBundle, Std.Http.HttpError(UiApiError))
   uses { Host, Async }
-= with_layer(Std.Host.ClientHttp.LiveHttp, fn() => Std.Http.post(url: "/api/ui/groups/" ++ group_id ++ "/expenses/" ++ expense_id ++ "/delete", headers: [("content-type", "application/json")], body: Core.Option.Option.None, idempotency_key: Core.Option.Option.Some(key), timeout_ms: 8000, decode: UiGroupBundle.schema, status_err: map_http_status).await)
+= with_layer(Std.Host.ClientHttp.LiveHttp, fn() => Std.Http.post(url: "/api/ui/groups/" ++ group_id ++ "/expenses/" ++ expense_id ++ "/delete", headers: [("content-type", "application/json")], body: Core.Option.Option.None, idempotency_key: Core.Option.Option.Some(key), timeout_ms: 8000, decode: Spliit.HttpContract.UiGroupBundle.schema, status_err: map_http_status).await)
 
 pub fn post_schedule_delete(
   group_id: Text,
   group_name: Text,
   key: Std.Ui.OpKey.OpKey,
-) -> Outcome(UiGroupBundle, Std.Http.HttpError(UiApiError))
+) -> Outcome(Spliit.HttpContract.UiGroupBundle, Std.Http.HttpError(UiApiError))
   uses { Host, Async }
 = with_layer(
   Std.Host.ClientHttp.LiveHttp,
   fn() => {
-    let body = Std.Http.encode_json(schema: ScheduleDeletePayload.schema, value: ScheduleDeletePayload { group_name: group_name })
-    Std.Http.post(url: "/api/ui/groups/" ++ group_id ++ "/delete", headers: [("content-type", "application/json")], body: Core.Option.Option.Some(body), idempotency_key: Core.Option.Option.Some(key), timeout_ms: 8000, decode: UiGroupBundle.schema, status_err: map_http_status).await
+    let body = Std.Http.encode_json(schema: Spliit.HttpContract.ScheduleDeletePayload.schema, value: Spliit.HttpContract.ScheduleDeletePayload { group_name: group_name })
+    Std.Http.post(url: "/api/ui/groups/" ++ group_id ++ "/delete", headers: [("content-type", "application/json")], body: Core.Option.Option.Some(body), idempotency_key: Core.Option.Option.Some(key), timeout_ms: 8000, decode: Spliit.HttpContract.UiGroupBundle.schema, status_err: map_http_status).await
   },
 )
 
 pub fn post_restore_group(
   group_id: Text,
   key: Std.Ui.OpKey.OpKey,
-) -> Outcome(UiGroupBundle, Std.Http.HttpError(UiApiError))
+) -> Outcome(Spliit.HttpContract.UiGroupBundle, Std.Http.HttpError(UiApiError))
   uses { Host, Async }
 = with_layer(
   Std.Host.ClientHttp.LiveHttp,
   fn() => {
-    let body = Std.Http.encode_json(schema: RestorePayload.schema, value: RestorePayload { confirm: true })
-    Std.Http.post(url: "/api/ui/groups/" ++ group_id ++ "/restore", headers: [("content-type", "application/json")], body: Core.Option.Option.Some(body), idempotency_key: Core.Option.Option.Some(key), timeout_ms: 8000, decode: UiGroupBundle.schema, status_err: map_http_status).await
+    let body = Std.Http.encode_json(schema: Spliit.HttpContract.RestorePayload.schema, value: Spliit.HttpContract.RestorePayload { confirm: true })
+    Std.Http.post(url: "/api/ui/groups/" ++ group_id ++ "/restore", headers: [("content-type", "application/json")], body: Core.Option.Option.Some(body), idempotency_key: Core.Option.Option.Some(key), timeout_ms: 8000, decode: Spliit.HttpContract.UiGroupBundle.schema, status_err: map_http_status).await
   },
 )
