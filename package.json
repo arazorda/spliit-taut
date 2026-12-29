@@ -10,8 +10,8 @@
     "check": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; \"$TAUTC\" --std-dir \"$STD\" check .",
     "verify": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; \"$TAUTC\" --std-dir \"$STD\" verify --ci .",
     "build:js": "TAUTC=${TAUTC:-/tmp/tautc-spliit}; STD=${TAUT_STD:-../taut/std}; rm -rf dist && \"$TAUTC\" --std-dir \"$STD\" build --js --opt --out dist .",
-    "test:bun": "bun run test/CoreParity.test.ts",
-    "test:node": "node test/CoreParity.test.ts",
+    "test:bun": "bun run test/CoreParity.test.ts && bun run test/TotalsSchemasParity.test.ts",
+    "test:node": "node test/CoreParity.test.ts && node test/TotalsSchemasParity.test.ts",
     "test": "bun run test:bun && bun run test:node",
     "ci": "bun run fmt:check && bun run check && bun run verify && bun run build:js && bun run test"
   }
