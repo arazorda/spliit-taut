@@ -1,0 +1,264 @@
+-- Spliit in Taut — Spliit.Export (Milestone 3)
+-- RFC-4180 CSV (with L3 Z3-proved CWE-1236 formula neutralization and exact
+-- per-participant share columns) and JSON group expense exports matching
+-- upstream `src/app/groups/[groupId]/expenses/export/{csv,json}/route.ts`.
+module Spliit.Export
+level L1
+realm server
+
+import Core.Array
+import Core.Int
+import Core.Option
+import Core.Text
+import Spliit.ExportMath
+import Spliit.Shares
+import Spliit.Store
+import Std.SqlAsync
+
+pub struct CsvExportResult {
+  filename: Text,
+  content: Text,
+}
+
+pub struct JsonExportPayload {
+  group: Spliit.Store.GroupRow,
+  participants: Array(Spliit.Store.ParticipantRow),
+  expenses: Array(Spliit.Store.ExpenseDetail),
+  activities: Array(Spliit.Store.ActivityRow),
+}
+
+fn pad_left_zeros(
+  s: Text,
+  width: Int,
+) -> Text
+  uses {}
+= if Text.utf16_len(s) >= width {
+  s
+} else {
+  pad_left_zeros(s: Text.join(["0", s], ""), width: width)
+}
+
+fn format_date_ymd(
+  year: Int,
+  month: Int,
+  day: Int,
+) -> Text
+  uses {}
+= Text.join([pad_left_zeros(s: Int.to_text(year), width: 4), pad_left_zeros(s: Int.to_text(month), width: 2), pad_left_zeros(s: Int.to_text(day), width: 2)], "-")
+
+pub fn format_minor_decimal(
+  amount: Int,
+  fraction_digits: Int,
+) -> Text
+  uses {}
+= {
+  let clamped_digits = if fraction_digits < 0 {
+    0
+  } else if fraction_digits > 4 {
+    4
+  } else {
+    fraction_digits
+  }
+  let parts = Spliit.ExportMath.split_minor_parts(amount: amount, fraction_digits: clamped_digits)
+  let sign = if parts.negative {
+    "-"
+  } else {
+    ""
+  }
+  let whole_txt = Int.to_text(parts.whole)
+  if clamped_digits == 0 {
+    Text.join([sign, whole_txt], "")
+  } else {
+    let frac_txt = pad_left_zeros(s: Int.to_text(parts.frac), width: clamped_digits)
+    Text.join([sign, whole_txt, ".", frac_txt], "")
+  }
+}
+
+-- Neutralizes CWE-1236 formula injection via L3-proved `neutralize_csv_scalars`.
+pub fn neutralize_csv_text(
+  raw: Text,
+) -> Text
+  uses {}
+= {
+  let scalars = Text.scalars(raw)
+  if Array.len(scalars) >= 10_000_000 {
+    raw
+  } else {
+    let safe = Spliit.ExportMath.neutralize_csv_scalars(scalars: scalars)
+    if Array.len(safe) > Array.len(scalars) {
+      Text.join(["'", raw], "")
+    } else {
+      raw
+    }
+  }
+}
+
+-- RFC-4180 CSV cell quoting: quotes whenever cell contains `,`, `"`, `\n`, or `\r`.
+pub fn quote_csv_cell(
+  cell: Text,
+) -> Text
+  uses {}
+= if Text.contains(cell, ",") || Text.contains(cell, "\"") || Text.contains(cell, "\n") || Text.contains(cell, "\r") {
+  let escaped = Text.replace_all(cell, "\"", "\"\"")
+  Text.join(["\"", escaped, "\""], "")
+} else {
+  cell
+}
+
+fn safe_text_cell(
+  raw: Text,
+) -> Text
+  uses {}
+= quote_csv_cell(cell: neutralize_csv_text(raw: raw))
+
+fn split_mode_label(
+  s: Text,
+) -> Text
+  uses {}
+= if s == "ByShares" {
+  "Unevenly - By shares"
+} else if s == "ByPercentage" {
+  "Unevenly - By percentage"
+} else if s == "ByAmount" {
+  "Unevenly - By amount"
+} else {
+  "Evenly"
+}
+
+fn split_mode_of(
+  s: Text,
+) -> Spliit.Shares.SplitMode
+  uses {}
+= if s == "ByShares" {
+  ByShares
+} else if s == "ByPercentage" {
+  ByPercentage
+} else if s == "ByAmount" {
+  ByAmount
+} else {
+  Evenly
+}
+
+fn find_participant_name(
+  parts: Array(Spliit.Store.ParticipantRow),
+  pid: Text,
+) -> Text
+  uses {}
+= Array.fold(
+  parts,
+  init: "Unknown",
+  step: fn(acc, p) => if p.id == pid {
+    p.name
+  } else {
+    acc
+  },
+)
+
+fn find_category_name(
+  cats: Array(Spliit.Store.CategoryRow),
+  cid: Int,
+) -> Text
+  uses {}
+= Array.fold(
+  cats,
+  init: "General",
+  step: fn(acc, c) => if c.id == cid {
+    c.name
+  } else {
+    acc
+  },
+)
+
+fn share_for_participant(
+  shares: Array(Spliit.Shares.AllocatedShare),
+  pid: Text,
+) -> Int
+  uses {}
+= Array.fold(
+  shares,
+  init: 0,
+  step: fn(acc, s) => if s.participant_id == pid {
+    s.amount
+  } else {
+    acc
+  },
+)
+
+fn to_share_entries(
+  rows: Array(Spliit.Store.ExpensePaidForRow),
+) -> Array(Spliit.Shares.ShareEntry)
+  uses {}
+= {
+  let empty: Array(Spliit.Shares.ShareEntry) = []
+  Array.fold(rows, init: empty, step: fn(acc, r) => Array.push(acc, value: Spliit.Shares.ShareEntry { participant_id: r.participant_id, shares: r.shares }))
+}
+
+fn build_csv_row(
+  detail: Spliit.Store.ExpenseDetail,
+  parts: Array(Spliit.Store.ParticipantRow),
+  cats: Array(Spliit.Store.CategoryRow),
+  currency: Text,
+  fraction_digits: Int,
+) -> Text
+  uses {}
+= {
+  let e = detail.expense
+  let date_str = format_date_ymd(year: e.expense_year, month: e.expense_month, day: e.expense_day)
+  let cat_name = find_category_name(cats: cats, cid: e.category_id)
+  let paid_by_name = find_participant_name(parts: parts, pid: e.paid_by_id)
+  let reimb_txt = if e.is_reimbursement != 0 {
+    "Yes"
+  } else {
+    "No"
+  }
+  let base_cells = [quote_csv_cell(cell: date_str), safe_text_cell(raw: e.title), safe_text_cell(raw: cat_name), quote_csv_cell(cell: format_minor_decimal(amount: e.amount, fraction_digits: fraction_digits)), safe_text_cell(raw: currency), safe_text_cell(raw: paid_by_name), quote_csv_cell(cell: reimb_txt), quote_csv_cell(cell: split_mode_label(s: e.split_mode))]
+  let shares = Spliit.Shares.get_expense_shares(expense_id: Some(e.id), amount: e.amount, split_mode: split_mode_of(s: e.split_mode), paid_for: to_share_entries(rows: detail.paid_for))
+  let all_cells = Array.fold(
+    parts,
+    init: base_cells,
+    step: fn(acc, p) => {
+      let sh = share_for_participant(shares: shares, pid: p.id)
+      Array.push(acc, value: quote_csv_cell(cell: format_minor_decimal(amount: sh, fraction_digits: fraction_digits)))
+    },
+  )
+  Text.join(all_cells, ",")
+}
+
+pub fn export_group_csv(
+  group_id: Text,
+  fraction_digits: Int,
+) -> CsvExportResult
+  fails Spliit.Store.StoreError
+  uses { Std.SqlAsync.AsyncDb, Async }
+= {
+  let maybe_g = Spliit.Store.get_group(group_id: group_id).await?
+  match maybe_g {
+    None => fail Spliit.Store.StoreError.GroupNotFound,
+    Some(gwp) => {
+      let cats = Spliit.Store.list_categories().await?
+      let details = Spliit.Store.list_expenses(group_id: group_id, search_opt: None, limit_opt: None, offset_opt: None).await?
+      let base_header: Array(Text) = ["Date", "Description", "Category", "Amount", "Currency", "Paid By", "Reimbursement", "Split Mode"]
+      let header_cells = Array.fold(gwp.participants, init: base_header, step: fn(acc, p) => Array.push(acc, value: safe_text_cell(raw: p.name)))
+      let header_line = Text.join(header_cells, ",")
+      let lines = Array.fold(details, init: [header_line], step: fn(acc, d) => Array.push(acc, value: build_csv_row(detail: d, parts: gwp.participants, cats: cats, currency: gwp.group.currency, fraction_digits: fraction_digits)))
+      CsvExportResult { filename: Text.join(["Spliit Export - ", gwp.group.id, ".csv"], ""), content: Text.join(lines, "\n") }
+    },
+  }
+}
+
+pub fn export_group_json(
+  group_id: Text,
+) -> JsonExportPayload
+  fails Spliit.Store.StoreError
+  uses { Std.SqlAsync.AsyncDb, Async }
+= {
+  let maybe_g = Spliit.Store.get_group(group_id: group_id).await?
+  match maybe_g {
+    None => fail Spliit.Store.StoreError.GroupNotFound,
+    Some(gwp) => {
+      let details = Spliit.Store.list_expenses(group_id: group_id, search_opt: None, limit_opt: None, offset_opt: None).await?
+      let acts = Spliit.Store.list_activities(group_id: group_id, limit_opt: Some(10_000)).await?
+      JsonExportPayload { group: gwp.group, participants: gwp.participants, expenses: details, activities: acts }
+    },
+  }
+}

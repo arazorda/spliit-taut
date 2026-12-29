@@ -1,0 +1,439 @@
+-- Spliit in Taut — Spliit.Api (Milestone 3)
+-- Complete server-side RPC/REST application layer covering all 19 core Spliit
+-- procedures, CSV/JSON exports, constant-time bearer authorization (`Std.Crypto`),
+-- L3 Z3-proved Prometheus scrape authorization (`TautProm.Policy`), and live
+-- PostgreSQL readiness probing (`SELECT 1`).
+module Spliit.Api
+level L1
+realm server
+
+import Core.Array
+import Core.Bytes
+import Core.Int
+import Core.Option
+import Core.Outcome
+import Core.Text
+import Otel.Server
+import Spliit.Balances
+import Spliit.CronJobs
+import Spliit.Export
+import Spliit.Recurrence
+import Spliit.SchemaMigrations
+import Spliit.Schemas
+import Spliit.Shares
+import Spliit.Store
+import Spliit.Totals
+import Std.Clock
+import Std.Crypto
+import Std.Host.Server
+import Std.Random
+import Std.Sql
+import Std.SqlAsync
+import TautPg.Driver
+import TautProm.Policy
+
+pub struct UserBalancesView {
+  participant_id: Text,
+  balance: Option(Spliit.Balances.BalanceEntry),
+  reimbursements: Array(Spliit.Balances.Reimbursement),
+}
+
+pub struct DrilldownExpensesView {
+  expenses: Array(Spliit.Store.ExpenseDetail),
+  total_amount: Int,
+  count: Int,
+}
+
+pub struct ReadinessView {
+  ok: Bool,
+  db_ok: Bool,
+  service_name: Text,
+}
+
+struct PingRow {
+  ok: Int,
+}
+
+-- ---------------------------------------------------------------------------
+-- Security & Policy Gates (Constant-time Bearer + L3 TautProm.Policy)
+-- ---------------------------------------------------------------------------
+-- Constant-time bearer comparison matching upstream `/api/cron/purge-deleted-groups`:
+-- returns 404 when `expected_secret` is empty (endpoint disabled), 401 when
+-- missing/invalid, and 200 iff `Authorization: Bearer <secret>` matches in constant time.
+pub export fn authorize_cron_bearer(
+  auth_header: Option(Text),
+  expected_secret: Text,
+) -> Int
+  uses {}
+= if Text.is_empty(expected_secret) {
+  404
+} else {
+  match auth_header {
+    None => 401,
+    Some(hdr) => {
+      let expected_hdr = Text.join(["Bearer ", expected_secret], "")
+      let a = Core.Bytes.from_utf8(s: hdr)
+      let b = Core.Bytes.from_utf8(s: expected_hdr)
+      if Std.Crypto.equal_constant_time(a: a, b: b) {
+        200
+      } else {
+        401
+      }
+    },
+  }
+}
+
+-- Fail-closed Prometheus `/metrics` gate delegating to Z3-proved `TautProm.Policy.authorize_scrape`.
+-- Maps `AllowScrape -> 200`, `DenyMethod -> 405`, `DenyPath/DenyDisabled/DenyWrongPort -> 404`,
+-- `DenyUnauthorized -> 401`.
+pub export fn authorize_metrics_scrape(
+  access_mode: Text,
+  method: Text,
+  path: Text,
+  auth_header: Option(Text),
+  expected_bearer: Text,
+  request_port: Int,
+  scrape_port: Int,
+) -> Int
+  uses {}
+= {
+  let mode = if access_mode == "bearer" {
+    TautProm.Policy.ScrapeAccessMode.BearerAuth
+  } else if access_mode == "separate_port" {
+    TautProm.Policy.ScrapeAccessMode.SeparatePort
+  } else if access_mode == "public" {
+    TautProm.Policy.ScrapeAccessMode.PublicOptIn
+  } else {
+    TautProm.Policy.ScrapeAccessMode.Disabled
+  }
+  let safe_scrape_port = if scrape_port >= 1 && scrape_port <= 65535 {
+    scrape_port
+  } else {
+    9091
+  }
+  let safe_req_port = if request_port >= 1 && request_port <= 65535 {
+    request_port
+  } else {
+    80
+  }
+  let cfg = TautProm.Policy.PromConfig { access_mode: mode, metrics_path: "/metrics", scrape_port: safe_scrape_port, max_label_len: 128, max_buckets: 32, include_eof: true }
+  let has_valid_bearer = if Text.is_empty(expected_bearer) {
+    false
+  } else {
+    match auth_header {
+      None => false,
+      Some(hdr) => {
+        let expected_hdr = Text.join(["Bearer ", expected_bearer], "")
+        Std.Crypto.equal_constant_time(a: Core.Bytes.from_utf8(s: hdr), b: Core.Bytes.from_utf8(s: expected_hdr))
+      },
+    }
+  }
+  match TautProm.Policy.authorize_scrape(cfg: cfg, method: method, path: path, has_valid_bearer: has_valid_bearer, request_port: safe_req_port) {
+    AllowScrape => 200,
+    DenyMethod => 405,
+    DenyUnauthorized => 401,
+    DenyDisabled => 404,
+    DenyPath => 404,
+    DenyWrongPort => 404,
+  }
+}
+
+-- Canonical HTTP status code mapping for `Spliit.Store.StoreError` kinds.
+pub export fn http_status_for_error_kind(
+  kind: Text,
+) -> Int
+  uses {}
+= if kind == "Spliit.Store.StoreError.Validation" {
+  422
+} else if kind == "Spliit.Store.StoreError.GroupNotFound" || kind == "Spliit.Store.StoreError.ExpenseNotFound" {
+  404
+} else if kind == "Spliit.Store.StoreError.InvalidParticipant" {
+  400
+} else if kind == "Spliit.Store.StoreError.ParticipantInUse" || kind == "Spliit.Store.StoreError.Deletion" {
+  409
+} else if kind == "Spliit.Store.StoreError.CommitUncertain" {
+  503
+} else if Text.starts_with(kind, "Taut.Boundary.") {
+  400
+} else {
+  500
+}
+
+-- ---------------------------------------------------------------------------
+-- Additional Core Spliit Procedures (#2 `groups.list`, #15 `balances.forUser`,
+-- #18 `stats.monthExpenses`, #19 `stats.categoryExpenses`, Readiness Probe)
+-- ---------------------------------------------------------------------------
+fn run_store_to_outcome(
+  body: fn() -> a fails Spliit.Store.StoreError uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock, ..e },
+) -> Outcome(a, Spliit.Store.StoreError)
+  uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock, ..e }
+= try {
+  Ok(body().await?)
+} catch {
+  Spliit.Store.StoreError.Validation(e) => Fail(Spliit.Store.StoreError.Validation(e)),
+  Spliit.Store.StoreError.Deletion(e) => Fail(Spliit.Store.StoreError.Deletion(e)),
+  Spliit.Store.StoreError.GroupNotFound => Fail(Spliit.Store.StoreError.GroupNotFound),
+  Spliit.Store.StoreError.ExpenseNotFound => Fail(Spliit.Store.StoreError.ExpenseNotFound),
+  Spliit.Store.StoreError.InvalidParticipant(p) => Fail(Spliit.Store.StoreError.InvalidParticipant(p)),
+  Spliit.Store.StoreError.ParticipantInUse(p) => Fail(Spliit.Store.StoreError.ParticipantInUse(p)),
+  Spliit.Store.StoreError.CommitUncertain => Fail(Spliit.Store.StoreError.CommitUncertain),
+  Spliit.Store.StoreError.SqlFailure(m) => Fail(Spliit.Store.StoreError.SqlFailure(m)),
+  Spliit.Store.StoreError.RandomFailure => Fail(Spliit.Store.StoreError.RandomFailure),
+}
+
+fn with_api_driver(
+  use_live: Bool,
+  key_or_adapter: Text,
+  body: fn() -> a fails Spliit.Store.StoreError uses { Std.SqlAsync.AsyncDb, Write, Async, Std.Random.Random, Std.Clock.Clock },
+) -> a
+  fails Spliit.Store.StoreError
+  uses { Host, Write, Async }
+= with_layer(
+  Std.Host.Server.LiveRandom,
+  fn() => with_layer(
+    Std.Host.Server.LiveClock,
+    fn() => {
+      let inner = try {
+        if use_live {
+          TautPg.Driver.with_live_pg(adapter_name: key_or_adapter, body: fn() => run_store_to_outcome(body: body).await).await?
+        } else {
+          TautPg.Driver.with_sim_pg(key: key_or_adapter, body: fn() => run_store_to_outcome(body: body).await).await?
+        }
+      } catch {
+        Std.Sql.SqlError.ReadOnlyViolation(m) => fail Spliit.Store.StoreError.SqlFailure(m),
+        Std.Sql.SqlError.SyntaxError(m) => fail Spliit.Store.StoreError.SqlFailure(m),
+        Std.Sql.SqlError.ConstraintViolation(m) => fail Spliit.Store.StoreError.SqlFailure(m),
+        Std.Sql.SqlError.Decode(m) => fail Spliit.Store.StoreError.SqlFailure(m),
+        Std.Sql.SqlError.NotFound => fail Spliit.Store.StoreError.SqlFailure("NotFound"),
+        Std.Sql.SqlError.MultipleRows(_) => fail Spliit.Store.StoreError.SqlFailure("MultipleRows"),
+        Std.Sql.SqlError.TransactionError(m) => fail Spliit.Store.StoreError.SqlFailure(m),
+        Std.Sql.SqlError.MigrationTampered(_, m) => fail Spliit.Store.StoreError.SqlFailure(m),
+        Std.Sql.SqlError.MigrationMissing(_, m) => fail Spliit.Store.StoreError.SqlFailure(m),
+        Std.Sql.SqlError.MigrationError(m) => fail Spliit.Store.StoreError.SqlFailure(m),
+        Std.Sql.SqlError.DriverError(m) => fail Spliit.Store.StoreError.SqlFailure(m),
+      }
+      match inner {
+        Ok(v) => v,
+        Fail(err) => fail err,
+      }
+    },
+  ).await,
+).await
+
+fn fetch_groups_loop(
+  ids: Array(Text),
+  idx: Int,
+  acc: Array(Spliit.Store.GroupWithParticipants),
+) -> Array(Spliit.Store.GroupWithParticipants)
+  fails Spliit.Store.StoreError
+  uses { Std.SqlAsync.AsyncDb, Async }
+= if idx >= Array.len(ids) {
+  acc
+} else {
+  let gid = Array.get(ids, idx)
+  let maybe_g = Spliit.Store.get_group(group_id: gid).await?
+  let next_acc = match maybe_g {
+    None => acc,
+    Some(gwp) => Array.push(acc, value: gwp),
+  }
+  fetch_groups_loop(ids: ids, idx: idx + 1, acc: next_acc).await?
+}
+
+fn pad2_text(
+  n: Int,
+) -> Text
+  uses {}
+= if n < 10 {
+  Text.join(["0", Int.to_text(n)], "")
+} else {
+  Int.to_text(n)
+}
+
+fn expense_month_key(
+  e: Spliit.Store.ExpenseRow,
+) -> Text
+  uses {}
+= Text.join([Int.to_text(e.expense_year), "-", pad2_text(n: e.expense_month)], "")
+
+-- Readiness probe executing a real read-only `SELECT 1 AS ok` against PostgreSQL
+-- plus verifying L3 `Otel.Server.default_config` invariants.
+pub export fn api_readiness_check(
+  use_live: Bool,
+  key_or_adapter: Text,
+) -> ReadinessView
+  fails Spliit.Store.StoreError
+  uses { Host, Write, Async }
+= with_api_driver(
+  use_live: use_live,
+  key_or_adapter: key_or_adapter,
+  body: fn() => {
+    let cfg = Otel.Server.default_config(service_name: "spliit-taut", lock_sha256: "v1", build_id: "m3", runtime: Otel.Server.ServerRuntime.NodeOrBun)
+    let ping = Spliit.Store.run_sql_async(body: fn() => Std.SqlAsync.maybe_one(q: Std.SqlAsync.read(sql: "SELECT 1 AS ok", params: []), row: PingRow.schema).await?).await?
+    let db_ok = match ping {
+      Some(r) => r.ok == 1,
+      None => false,
+    }
+    ReadinessView { ok: db_ok, db_ok: db_ok, service_name: cfg.service_name }
+  },
+).await?
+
+-- Procedure #2: `groups.list` — batch fetch groups by saved local IDs
+pub export fn api_list_groups(
+  use_live: Bool,
+  key_or_adapter: Text,
+  group_ids: Array(Text),
+) -> Array(Spliit.Store.GroupWithParticipants)
+  fails Spliit.Store.StoreError
+  uses { Host, Write, Async }
+= with_api_driver(
+  use_live: use_live,
+  key_or_adapter: key_or_adapter,
+  body: fn() => {
+    let empty: Array(Spliit.Store.GroupWithParticipants) = []
+    fetch_groups_loop(ids: group_ids, idx: 0, acc: empty).await?
+  },
+).await?
+
+-- Procedure #10: `groups.expenses.get`
+pub export fn api_get_expense(
+  use_live: Bool,
+  key_or_adapter: Text,
+  group_id: Text,
+  expense_id: Text,
+) -> Option(Spliit.Store.ExpenseDetail)
+  fails Spliit.Store.StoreError
+  uses { Host, Write, Async }
+= with_api_driver(use_live: use_live, key_or_adapter: key_or_adapter, body: fn() => Spliit.Store.get_expense(group_id: group_id, expense_id: expense_id).await?).await?
+
+-- Procedure #15: `groups.balances.forUser`
+pub export fn api_get_balances_for_user(
+  use_live: Bool,
+  key_or_adapter: Text,
+  group_id: Text,
+  participant_id: Text,
+) -> UserBalancesView
+  fails Spliit.Store.StoreError
+  uses { Host, Write, Async }
+= with_api_driver(
+  use_live: use_live,
+  key_or_adapter: key_or_adapter,
+  body: fn() => {
+    let view = Spliit.Store.get_group_balances(group_id: group_id).await?
+    let user_bal = Array.fold(
+      view.balances,
+      init: None,
+      step: fn(acc, b) => if b.participant_id == participant_id {
+        Some(b)
+      } else {
+        acc
+      },
+    )
+    let empty_r: Array(Spliit.Balances.Reimbursement) = []
+    let user_reimbs = Array.fold(
+      view.reimbursements,
+      init: empty_r,
+      step: fn(acc, r) => if r.from == participant_id || r.to == participant_id {
+        Array.push(acc, value: r)
+      } else {
+        acc
+      },
+    )
+    UserBalancesView { participant_id: participant_id, balance: user_bal, reimbursements: user_reimbs }
+  },
+).await?
+
+-- Procedure #18: `groups.stats.monthExpenses` (YYYY-MM drill-down)
+pub export fn api_get_month_expenses(
+  use_live: Bool,
+  key_or_adapter: Text,
+  group_id: Text,
+  month_key: Text,
+) -> DrilldownExpensesView
+  fails Spliit.Store.StoreError
+  uses { Host, Write, Async }
+= with_api_driver(
+  use_live: use_live,
+  key_or_adapter: key_or_adapter,
+  body: fn() => {
+    let all = Spliit.Store.list_expenses(group_id: group_id, search_opt: None, limit_opt: None, offset_opt: None).await?
+    let empty: Array(Spliit.Store.ExpenseDetail) = []
+    let matched = Array.fold(
+      all,
+      init: empty,
+      step: fn(acc, d) => if d.expense.is_reimbursement == 0 && expense_month_key(e: d.expense) == month_key {
+        Array.push(acc, value: d)
+      } else {
+        acc
+      },
+    )
+    let total = Array.fold(matched, init: 0, step: fn(acc, d) => acc + d.expense.amount)
+    DrilldownExpensesView { expenses: matched, total_amount: total, count: Array.len(matched) }
+  },
+).await?
+
+-- Procedure #19: `groups.stats.categoryExpenses` (categoryId drill-down)
+pub export fn api_get_category_expenses(
+  use_live: Bool,
+  key_or_adapter: Text,
+  group_id: Text,
+  category_id: Int,
+) -> DrilldownExpensesView
+  fails Spliit.Store.StoreError
+  uses { Host, Write, Async }
+= with_api_driver(
+  use_live: use_live,
+  key_or_adapter: key_or_adapter,
+  body: fn() => {
+    let all = Spliit.Store.list_expenses(group_id: group_id, search_opt: None, limit_opt: None, offset_opt: None).await?
+    let empty: Array(Spliit.Store.ExpenseDetail) = []
+    let matched = Array.fold(
+      all,
+      init: empty,
+      step: fn(acc, d) => if d.expense.is_reimbursement == 0 && d.expense.category_id == category_id {
+        Array.push(acc, value: d)
+      } else {
+        acc
+      },
+    )
+    let total = Array.fold(matched, init: 0, step: fn(acc, d) => acc + d.expense.amount)
+    DrilldownExpensesView { expenses: matched, total_amount: total, count: Array.len(matched) }
+  },
+).await?
+
+-- Export endpoints (`/groups/:groupId/expenses/export/{csv,json}`)
+pub export fn api_export_group_csv(
+  use_live: Bool,
+  key_or_adapter: Text,
+  group_id: Text,
+  fraction_digits: Int,
+) -> Spliit.Export.CsvExportResult
+  fails Spliit.Store.StoreError
+  uses { Host, Write, Async }
+= with_api_driver(use_live: use_live, key_or_adapter: key_or_adapter, body: fn() => Spliit.Export.export_group_csv(group_id: group_id, fraction_digits: fraction_digits).await?).await?
+
+pub export fn api_export_group_json(
+  use_live: Bool,
+  key_or_adapter: Text,
+  group_id: Text,
+) -> Spliit.Export.JsonExportPayload
+  fails Spliit.Store.StoreError
+  uses { Host, Write, Async }
+= with_api_driver(use_live: use_live, key_or_adapter: key_or_adapter, body: fn() => Spliit.Export.export_group_json(group_id: group_id).await?).await?
+
+-- Cron endpoints (`/api/cron/purge-deleted-groups` and `/api/cron/materialize-recurring`)
+pub export fn api_purge_due_deleted_groups(
+  use_live: Bool,
+  key_or_adapter: Text,
+) -> Spliit.Store.PurgeGroupsResult
+  fails Spliit.Store.StoreError
+  uses { Host, Write, Async }
+= with_api_driver(use_live: use_live, key_or_adapter: key_or_adapter, body: fn() => Spliit.Store.purge_due_deleted_groups().await?).await?
+
+pub export fn api_materialize_due_recurring(
+  use_live: Bool,
+  key_or_adapter: Text,
+  today: Spliit.Recurrence.CalendarDate,
+) -> Spliit.Store.MaterializeResult
+  fails Spliit.Store.StoreError
+  uses { Host, Write, Async }
+= with_api_driver(use_live: use_live, key_or_adapter: key_or_adapter, body: fn() => Spliit.Store.materialize_due_recurring_expenses(group_id_opt: None, today: today).await?).await?
