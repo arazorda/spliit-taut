@@ -6,6 +6,8 @@
  * `TautProm.Policy`), `otel_server.mjs` (OTLP/HTTP JSON v1 spans), and our
  * compiled `Spliit.Api` + `Spliit.CronJobs` server modules.
  */
+import { existsSync, readFileSync } from "node:fs";
+import { extname, join, resolve } from "node:path";
 import {
   api_export_group_csv,
   api_export_group_json,
@@ -63,8 +65,60 @@ export interface SpliitServerOptions {
   readonly allowedOrigin?: string | null;
   readonly otelEndpoint?: string | null;
   readonly otelFetch?: typeof fetch;
+  readonly spaDistDir?: string | null;
   readonly staticAssetHandler?: ((req: Request) => Promise<Response | null>) | null;
 }
+
+const MIME_BY_EXT: Record<string, string> = {
+  ".mjs": "application/javascript; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+};
+
+const SPLIIT_HTML_SHELL = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Spliit in Taut — Verified Expense Sharing</title>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --border: #334155; --fg: #f8fafc; --muted: #94a3b8; --accent: #10b981; --danger: #ef4444; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); line-height: 1.5; }
+    .shell { max-width: 860px; margin: 2rem auto; padding: 0 1rem; }
+    .status-bar { display: flex; justify-content: space-between; font-size: 0.85rem; color: var(--muted); margin-bottom: 0.75rem; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 1.5rem; }
+    .group-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; }
+    .subtitle, .muted { color: var(--muted); margin-top: 0.25rem; }
+    .form-grid { display: grid; gap: 0.65rem; margin-top: 1rem; }
+    input { background: #0f172a; color: var(--fg); border: 1px solid var(--border); border-radius: 8px; padding: 0.55rem 0.75rem; font-size: 0.95rem; }
+    button, a { cursor: pointer; border-radius: 8px; padding: 0.5rem 0.85rem; font-size: 0.9rem; border: 1px solid var(--border); background: #0f172a; color: var(--fg); text-decoration: none; display: inline-flex; align-items: center; }
+    .btn-primary { background: var(--accent); color: #022c22; border-color: var(--accent); font-weight: 600; }
+    .btn-danger, .btn-danger-sm { border-color: var(--danger); color: #fecaca; }
+    .danger-banner { margin: 1rem 0; padding: 0.75rem 1rem; border-radius: 8px; background: rgba(239,68,68,0.15); border: 1px solid var(--danger); display: flex; justify-content: space-between; align-items: center; }
+    .tab-bar { display: flex; gap: 0.5rem; margin: 1rem 0; border-bottom: 1px solid var(--border); padding-bottom: 0.75rem; flex-wrap: wrap; }
+    .tab.active, .chip.active { background: var(--accent); color: #022c22; border-color: var(--accent); font-weight: 600; }
+    .action-row, .preset-row, .search-row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+    .preview-box { background: rgba(16,185,129,0.1); border: 1px solid rgba(16,185,129,0.4); padding: 0.75rem; border-radius: 8px; font-family: ui-monospace, monospace; font-size: 0.9rem; }
+    .item-list { list-style: none; padding: 0; margin: 0.75rem 0 0; display: grid; gap: 0.5rem; }
+    .item-row { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.65rem 0.85rem; background: #0f172a; border: 1px solid var(--border); border-radius: 8px; }
+    .item-title { font-weight: 600; }
+    .item-meta { color: var(--muted); font-size: 0.85rem; flex: 1; }
+    .item-amount { font-variant-numeric: tabular-nums; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module">
+    import { mountSpa } from "/spa/app.mjs";
+    const mounted = mountSpa(document.getElementById("root"));
+    window.__spliitSpa = { mounted };
+  </script>
+</body>
+</html>`;
 
 function parseIsoDate(raw: string | undefined): { year: number; month: number; day: number } | null {
   if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
@@ -192,9 +246,173 @@ export function createSpliitApp(opts: SpliitServerOptions) {
     return url.protocol === "https:" ? 443 : 80;
   };
 
+  const buildUiGroupBundle = async (groupId: string, search = ""): Promise<Response> => {
+    const gRes = await db_get_group(useLive, dbKey, groupId);
+    if (!gRes.ok) return jsonOutcome(gRes);
+    if (gRes.value.tag === "None") {
+      return Response.json({ error: "GroupNotFound" }, { status: 404 });
+    }
+    const gwp = gRes.value.value;
+    const [catsRes, expsRes, balRes, statsRes, actsRes] = await Promise.all([
+      db_list_categories(useLive, dbKey),
+      db_list_expenses(useLive, dbKey, groupId, optStr(search)),
+      db_get_group_balances(useLive, dbKey, groupId),
+      db_get_group_stats_overview(useLive, dbKey, groupId, NONE, NONE, NONE),
+      db_list_activities(useLive, dbKey, groupId),
+    ]);
+    if (!catsRes.ok || !expsRes.ok || !balRes.ok || !statsRes.ok || !actsRes.ok) {
+      return Response.json({ error: "BundleLoadFailed" }, { status: 500 });
+    }
+    const partName = new Map(gwp.participants.map((p: any) => [p.id, p.name]));
+    const catName = new Map(catsRes.value.map((c: any) => [c.id, c.name]));
+    const pad2 = (n: number) => String(n).padStart(2, "0");
+
+    const bundle = {
+      group_id: gwp.group.id,
+      name: gwp.group.name,
+      information: gwp.group.information.tag === "Some" ? gwp.group.information.value : "",
+      currency: gwp.group.currency,
+      delete_at_ms: gwp.group.delete_at_ms.tag === "Some" ? gwp.group.delete_at_ms.value : 0,
+      participants: gwp.participants.map((p: any) => ({ id: p.id, name: p.name })),
+      expenses: expsRes.value.map((d: any) => ({
+        id: d.expense.id,
+        title: d.expense.title,
+        amount: d.expense.amount,
+        date_iso: `${d.expense.expense_year}-${pad2(d.expense.expense_month)}-${pad2(d.expense.expense_day)}`,
+        paid_by_id: d.expense.paid_by_id,
+        paid_by_name: partName.get(d.expense.paid_by_id) ?? "Unknown",
+        category_name: catName.get(d.expense.category_id) ?? "General",
+        split_mode: d.expense.split_mode,
+        is_reimbursement: d.expense.is_reimbursement !== 0,
+        recurrence_rule: d.expense.recurrence_rule,
+      })),
+      balances: balRes.value.balances.map((b: any) => ({
+        participant_id: b.participant_id,
+        participant_name: partName.get(b.participant_id) ?? b.participant_id,
+        paid: b.paid,
+        paid_for: b.paid_for,
+        total: b.total,
+      })),
+      reimbursements: balRes.value.reimbursements.map((r: any) => ({
+        from_id: r.from,
+        from_name: partName.get(r.from) ?? r.from,
+        to_id: r.to,
+        to_name: partName.get(r.to) ?? r.to,
+        amount: r.amount,
+      })),
+      total_spending: statsRes.value.total_group_spending,
+      estimated_monthly_recurring: statsRes.value.recurring.estimated_monthly,
+      estimated_yearly_recurring: statsRes.value.recurring.estimated_yearly,
+      by_category: statsRes.value.by_category.map((c: any) => ({
+        category_id: c.category_id,
+        name: c.name,
+        total: c.total,
+        count: expsRes.value.filter(
+          (d: any) => d.expense.is_reimbursement === 0 && d.expense.category_id === c.category_id,
+        ).length,
+      })),
+      activities: actsRes.value.map((a: any) => ({
+        id: a.id,
+        activity_type: a.activity_type,
+        summary: a.data.tag === "Some" ? a.data.value : a.activity_type,
+        time_ms: a.time_ms,
+      })),
+    };
+    return Response.json(bundle, { status: 200 });
+  };
+
   const handler = createHttpHandler({
     allowedOrigin: opts.allowedOrigin ?? null,
     routes: [
+      // --- Native Taut UI SPA Bundle Endpoints (`/api/ui/*`, wire-decoded via `<Type>.schema`) ---
+      {
+        method: "POST",
+        path: "/api/ui/groups",
+        handler: instrument("ui.groups.create", async (ctx) => {
+          const body = (ctx.body ?? {}) as { name?: string; currency?: string; participant_names?: string[] };
+          const input = normalizeGroupForm({
+            name: body.name ?? "",
+            currency: body.currency ?? "$",
+            participants: (body.participant_names ?? []).map((name) => ({ name })),
+          });
+          const res = await db_create_group(useLive, dbKey, input);
+          if (!res.ok) return jsonOutcome(res);
+          return buildUiGroupBundle(res.value.group.id);
+        }),
+      },
+      {
+        method: "GET",
+        path: "/api/ui/groups/{groupId}",
+        handler: instrument("ui.groups.get", async (ctx) =>
+          buildUiGroupBundle(ctx.params.groupId, ctx.url.searchParams.get("search") ?? ""),
+        ),
+      },
+      {
+        method: "POST",
+        path: "/api/ui/groups/{groupId}/expenses",
+        handler: instrument("ui.expenses.create", async (ctx) => {
+          const body = (ctx.body ?? {}) as {
+            title?: string;
+            amount?: number;
+            paid_by?: string;
+            date_iso?: string;
+            category_id?: number;
+            split_mode?: string;
+            is_reimbursement?: boolean;
+            recurrence_rule?: string;
+            paid_for_ids?: string[];
+          };
+          const input = normalizeExpenseForm({
+            title: body.title ?? "",
+            amount: body.amount ?? 0,
+            paid_by: body.paid_by ?? "",
+            expense_date: body.date_iso ?? "2025-03-15",
+            category_id: body.category_id ?? 9,
+            split_mode: body.split_mode ?? "Evenly",
+            is_reimbursement: Boolean(body.is_reimbursement),
+            recurrence_rule: body.recurrence_rule ?? "NoneRule",
+            paid_for: (body.paid_for_ids ?? []).map((pid) => ({ participant_id: pid, shares: 1 })),
+          });
+          const res = await db_create_expense(useLive, dbKey, ctx.params.groupId, input, optStr(body.paid_by), NONE);
+          if (!res.ok) return jsonOutcome(res);
+          return buildUiGroupBundle(ctx.params.groupId);
+        }),
+      },
+      {
+        method: "POST",
+        path: "/api/ui/groups/{groupId}/expenses/{expenseId}/delete",
+        handler: instrument("ui.expenses.delete", async (ctx) => {
+          const res = await db_delete_expense(useLive, dbKey, ctx.params.groupId, ctx.params.expenseId, NONE);
+          if (!res.ok) return jsonOutcome(res);
+          return buildUiGroupBundle(ctx.params.groupId);
+        }),
+      },
+      {
+        method: "POST",
+        path: "/api/ui/groups/{groupId}/delete",
+        handler: instrument("ui.groups.delete", async (ctx) => {
+          const body = (ctx.body ?? {}) as { group_name?: string };
+          const res = await db_schedule_group_deletion(
+            useLive,
+            dbKey,
+            ctx.params.groupId,
+            String(body.group_name ?? ""),
+            NONE,
+          );
+          if (!res.ok) return jsonOutcome(res);
+          return buildUiGroupBundle(ctx.params.groupId);
+        }),
+      },
+      {
+        method: "POST",
+        path: "/api/ui/groups/{groupId}/restore",
+        handler: instrument("ui.groups.restore", async (ctx) => {
+          const res = await db_restore_group(useLive, dbKey, ctx.params.groupId, NONE);
+          if (!res.ok) return jsonOutcome(res);
+          return buildUiGroupBundle(ctx.params.groupId);
+        }),
+      },
+
       // --- Health & Liveness / Readiness Probes ---
       {
         method: "GET",
@@ -578,8 +796,33 @@ export function createSpliitApp(opts: SpliitServerOptions) {
     ],
   });
 
+  const spaRoot = opts.spaDistDir ? resolve(opts.spaDistDir) : null;
+
   const fetchHandler = async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
+    if (spaRoot && req.method === "GET") {
+      if (url.pathname === "/favicon.ico") {
+        return new Response(null, { status: 204 });
+      }
+      if (url.pathname === "/" || url.pathname === "/index.html") {
+        return new Response(SPLIIT_HTML_SHELL, {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+        });
+      }
+      if (url.pathname.startsWith("/spa/")) {
+        const rel = url.pathname.slice("/spa/".length);
+        const abs = resolve(spaRoot, rel);
+        if (abs.startsWith(spaRoot) && existsSync(abs)) {
+          const mime = MIME_BY_EXT[extname(abs)] ?? "application/octet-stream";
+          return new Response(readFileSync(abs), {
+            status: 200,
+            headers: { "content-type": mime, "cache-control": "no-cache" },
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      }
+    }
     if (
       opts.staticAssetHandler &&
       !url.pathname.startsWith("/api/") &&

@@ -8,3 +8,4 @@ taut-sql-pg = { path = "../taut/packages/taut-sql-pg", version = "0.1.0" }
 taut-cron = { path = "../taut/packages/taut-cron", version = "0.1.0" }
 taut-prom = { path = "../taut/packages/taut-prom", version = "0.1.0" }
 taut-otel = { path = "../taut/packages/taut-otel", version = "0.1.0" }
+taut-ui-kit = { path = "../taut/packages/taut-ui-kit", version = "0.1.0" }
