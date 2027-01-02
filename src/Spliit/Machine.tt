@@ -12,6 +12,7 @@ import Spliit.Money
 import Spliit.Picker
 import Spliit.Routes
 import Spliit.Split
+import Spliit.Stats
 import Spliit.Words
 import TautIntl.Show
 
@@ -21,6 +22,7 @@ pub struct Start {
   today: Spliit.Day.Day,
   page: Option(Spliit.Group.Page),
   log: Option(Spliit.Group.Log),
+  figures: Option(Spliit.Stats.Figures),
   is_broken: Bool,
 }
 
@@ -58,6 +60,27 @@ pub type Need =
   | Part { id: Text, filter: Text, offset: Int, round: Int }
   | Cards { seen: Array(Spliit.Group.Seen), round: Int }
   | Entries { id: Text, offset: Int, round: Int }
+  | Figures { id: Text, range: Spliit.Stats.Range, round: Int }
+  | Items { id: Text, range: Spliit.Stats.Range, pick: Spliit.Stats.Pick, round: Int }
+  | Rate { ask: Ask, round: Int }
+
+-- What one unit of `base` was worth in `quote` on a day.
+pub struct Ask {
+  day: Text,
+  base: Text,
+  quote: Text,
+}
+
+-- The service gives the last day that it knows, which may be an earlier one.
+pub type Answer =
+  | Worth { day: Text, rate: Text }
+  | NoRate
+  | NoAnswer
+
+pub struct Quote {
+  ask: Ask,
+  answer: Answer,
+}
 
 -- What a search found on the server.
 pub struct Found {
@@ -68,6 +91,7 @@ pub struct Found {
 pub type Dialog =
   | DeleteExpense
   | WhoAreYou
+  | Picked(Spliit.Stats.Pick)
 
 pub struct Recent {
   id: Text,
@@ -97,13 +121,17 @@ pub struct State {
   who: Text,
   -- The open menu, or "".
   menu: Text,
-  -- For the list of groups and the activity.
+  -- For the list of groups, the activity and the statistics.
   aside: Option(Need),
   shelf: Option(Shelf),
   cards: Option(Array(Spliit.Group.Card)),
   url: Text,
   is_url_wrong: Bool,
   log: Option(Spliit.Group.Log),
+  look: Spliit.Stats.Look,
+  figures: Option(Spliit.Stats.Figures),
+  -- The expenses in the dialog of the statistics.
+  items: Option(Array(Spliit.Stats.Item)),
   -- The time zone of the browser, or "" until it is known.
   zone: Text,
   round: Int,
@@ -112,6 +140,8 @@ pub struct State {
   next_id: Text,
   group_draft: GroupDraft,
   draft: Option(Spliit.Draft.Draft),
+  -- The last exchange rate that came.
+  quote: Option(Quote),
   open: Option(Spliit.Picker.Open),
   is_busy: Bool,
   has_failed: Bool,
@@ -134,6 +164,10 @@ pub type UiMsg =
   | TitleTyped(Text)
   | DayTyped(Text)
   | AmountTyped(Text)
+  | PaidTyped(Text)
+  | RateTyped(Text)
+  | RateToggled
+  | RateRefreshed
   | NotesTyped(Text)
   | ReimbursementTicked
   | DefaultTicked
@@ -141,6 +175,7 @@ pub type UiMsg =
   | EverybodyToggled
   | RowTicked(Text)
   | ShareTyped { participant: Text, raw: Text }
+  | PaidShareTyped { participant: Text, raw: Text }
   | ExpenseSent
   | ListSearched(Text)
   | DeleteAsked
@@ -155,6 +190,10 @@ pub type UiMsg =
   | UrlTyped(Text)
   | UrlSent
   | CardsRetried
+  | RangeTyped { is_start: Bool, raw: Text }
+  | ChartPicked { is_columns: Bool }
+  | RoundTicked
+  | PickOpened(Spliit.Stats.Pick)
   | Retried
 
 pub type ServerMsg =
@@ -175,6 +214,9 @@ pub type ServerMsg =
   | CardsLoaded { seen: Array(Spliit.Group.Seen), cards: Array(Spliit.Group.Card) }
   | AsideFailed
   | LogLoaded { id: Text, offset: Int, log: Spliit.Group.Log }
+  | FiguresLoaded { id: Text, figures: Spliit.Stats.Figures }
+  | ItemsLoaded { id: Text, pick: Spliit.Stats.Pick, items: Array(Spliit.Stats.Item) }
+  | RateLoaded(Quote)
   | ClockRead { zone: Text, today: Text }
   | UrlFound(Option(Recent))
   | Nothing
@@ -321,23 +363,71 @@ pub fn init(
     url: "",
     is_url_wrong: false,
     log: start.log,
+    look: Spliit.Stats.first_look,
+    figures: start.figures,
+    items: None,
     zone: "",
     round: 0,
     active: "",
     next_id: "",
     group_draft: new_group(),
     draft: None,
+    quote: None,
     open: None,
     is_busy: false,
     has_failed: false,
   }
   (
-    with_draft(state: state),
+    with_figures(state: with_draft(state: state), is_new: false),
     match start.page {
       Some(page) => [Cmd.MakeId, Cmd.ReadClock, Cmd.ReadActive(page.group)],
       None => Array.concat([Cmd.MakeId, Cmd.ReadClock], ys: reads_for(start.route)),
     },
   )
+}
+
+-- The figures of the statistics: made here from a small group, or asked for. `is_new` asks again for those that are there.
+fn with_figures(
+  state: State,
+  is_new: Bool,
+) -> State
+= match page_of(state) {
+  None => state,
+  Some(page) => {
+    let range = Spliit.Stats.range_of(state.look, today: state.today)
+    if !Spliit.Routes.is_stats(state.route) {
+      state
+    } else if Spliit.Stats.is_local(page) {
+      State { ..state, aside: None, figures: Some(Spliit.Stats.figures(page.expenses, range: range, repeating: [])) }
+    } else if is_new || state.figures == None && state.aside == None {
+      State { ..state, has_failed: false, aside: Some(Need.Figures { id: page.group.id, range: range, round: state.round + 1 }), round: state.round + 1 }
+    } else {
+      state
+    }
+  },
+}
+
+fn with_look(
+  state: State,
+  look: Spliit.Stats.Look,
+) -> (State, Array(Cmd))
+= (with_figures(state: State { ..state, look: look, open: None }, is_new: true), [])
+
+fn open_pick(
+  state: State,
+  pick: Spliit.Stats.Pick,
+) -> State
+= match page_of(state) {
+  None => state,
+  Some(page) => {
+    let range = Spliit.Stats.range_of(state.look, today: state.today)
+    let next = State { ..state, dialog: Some(Dialog.Picked(pick)), part: None, items: None }
+    if Spliit.Stats.is_local(page) {
+      State { ..next, items: Some(Spliit.Stats.items(page.expenses, range: range, pick: pick)) }
+    } else {
+      State { ..next, part: Some(Need.Items { id: page.group.id, range: range, pick: pick, round: state.round + 1 }), round: state.round + 1 }
+    }
+  },
 }
 
 -- What a page needs from the browser when it opens.
@@ -353,7 +443,60 @@ fn reads_for(
 pub fn needs(
   state: State,
 ) -> Array(Need)
-= Array.concat(Array.concat(one_need(state.wanted), ys: one_need(state.part)), ys: one_need(state.aside))
+= Array.concat(Array.concat(Array.concat(one_need(state.wanted), ys: one_need(state.part)), ys: one_need(state.aside)), ys: one_need(rate_need(state: state)))
+
+-- The rate that the form for an expense needs.
+fn rate_ask(
+  state: State,
+) -> Option(Ask)
+= match state.draft {
+  Some(draft) => if Spliit.Draft.is_foreign(draft) && !draft.is_custom && Spliit.Day.parse(draft.day) != None {
+    Some(Ask { day: draft.day, base: draft.currency, quote: draft.home })
+  } else {
+    None
+  },
+  None => None,
+}
+
+-- What is known about that rate. None while it is on its way.
+pub fn answer_of(
+  _ state: State,
+) -> Option(Answer)
+= match (state.quote, rate_ask(state: state)) {
+  (Some(quote), Some(ask)) => if quote.ask == ask {
+    Some(quote.answer)
+  } else {
+    None
+  },
+  (None, None) | (None, Some(_ask)) | (Some(_quote), None) => None,
+}
+
+fn rate_need(
+  state: State,
+) -> Option(Need)
+= match rate_ask(state: state) {
+  Some(ask) => if answer_of(state) == None {
+    Some(Need.Rate { ask: ask, round: state.round })
+  } else {
+    None
+  },
+  None => None,
+}
+
+-- Puts a rate that is here into the form.
+fn with_answer(
+  state: State,
+) -> State
+= match answer_of(state) {
+  Some(Answer.Worth { rate, .. }) => State { ..state, draft: Option.map(state.draft, f: fn(d) => Spliit.Draft.with_rate(d, rate: rate, digits: digits_of(state))) },
+  Some(Answer.NoRate) | Some(Answer.NoAnswer) | None => state,
+}
+
+fn edit_rated(
+  state: State,
+  change: fn(Spliit.Draft.Draft) -> Spliit.Draft.Draft,
+) -> (State, Array(Cmd))
+= (with_answer(state: State { ..state, draft: Option.map(state.draft, f: fn(d) => change(d)) }), [])
 
 -- All expenses are here, so a search needs no server. Letters beyond ASCII are left to the database, which knows their case.
 fn is_local(
@@ -469,7 +612,7 @@ fn go(
 ) -> State
 = {
   let round = state.round + 1
-  let next = State { ..state, route: route, round: round, open: None, dialog: None, menu: "", part: None, aside: None, search: "", found: None, is_busy: false, has_failed: false }
+  let next = State { ..state, route: route, round: round, open: None, dialog: None, menu: "", part: None, aside: None, search: "", found: None, items: None, is_busy: false, has_failed: false }
   match Spliit.Routes.group_id(route) {
     None => State {
       ..next,
@@ -486,10 +629,20 @@ fn go(
         Some(page) => page.group.id == id,
         None => false,
       }
-      with_draft(
+      let opened = with_draft(
         state: State {
           ..next,
           found: state.found,
+          look: if state.route == route {
+            state.look
+          } else {
+            Spliit.Stats.first_look
+          },
+          figures: if state.route == route {
+            state.figures
+          } else {
+            None
+          },
           group_draft: if state.route == route {
             state.group_draft
           } else {
@@ -523,6 +676,7 @@ fn go(
           },
         },
       )
+      with_figures(state: opened, is_new: true)
     },
   }
 }
@@ -568,6 +722,8 @@ pub fn choices(
     Some(page) => Spliit.Picker.people(page.group.participants),
     None => [],
   },
+  Spliit.Picker.Which.StatsPeriod => Spliit.Picker.periods(t: t),
+  Spliit.Picker.Which.StatsGrouping => Spliit.Picker.groupings(t: t),
 }
 
 pub fn mode_name(
@@ -598,14 +754,17 @@ pub fn value_of(
 = match which {
   Spliit.Picker.Which.GroupCurrency => state.group_draft.currency_code,
   Spliit.Picker.Which.ActiveUser => state.group_draft.active,
-  Spliit.Picker.Which.ExpenseCurrency => match page_of(state) {
-    Some(page) => page.group.currency_code,
-    None => "",
-  },
+  Spliit.Picker.Which.ExpenseCurrency => of_draft(state: state, read: fn(d) => d.currency),
   Spliit.Picker.Which.Category => of_draft(state: state, read: fn(d) => Int.to_text(d.category)),
   Spliit.Picker.Which.PaidBy => of_draft(state: state, read: fn(d) => d.paid_by),
   Spliit.Picker.Which.Repeat => of_draft(state: state, read: fn(d) => Spliit.Group.repeat_name(d.repeat)),
   Spliit.Picker.Which.Mode => of_draft(state: state, read: fn(d) => mode_name(d.mode)),
+  Spliit.Picker.Which.StatsPeriod => Spliit.Stats.period_key(state.look.period),
+  Spliit.Picker.Which.StatsGrouping => if state.look.is_detailed {
+    "category"
+  } else {
+    "categoryGroup"
+  },
 }
 
 fn of_draft(
@@ -617,7 +776,7 @@ fn of_draft(
   None => "",
 }
 
-fn pick(
+fn choose(
   state: State,
   which: Spliit.Picker.Which,
   value: Text,
@@ -639,11 +798,13 @@ fn pick(
       },
     ),
     Spliit.Picker.Which.ActiveUser => edit_group(state: closed, draft: GroupDraft { ..state.group_draft, active: value }),
-    Spliit.Picker.Which.ExpenseCurrency => (closed, []),
+    Spliit.Picker.Which.ExpenseCurrency => edit_rated(state: closed, change: fn(d) => Spliit.Draft.with_currency(d, currency: value, digits: digits)),
     Spliit.Picker.Which.Category => edit(state: closed, change: fn(d) => Spliit.Draft.Draft { ..d, category: Option.with_default(Int.parse(value), default: 0) }),
     Spliit.Picker.Which.PaidBy => edit(state: closed, change: fn(d) => Spliit.Draft.Draft { ..d, paid_by: value }),
     Spliit.Picker.Which.Repeat => edit(state: closed, change: fn(d) => Spliit.Draft.Draft { ..d, repeat: Spliit.Group.repeat_of(value) }),
     Spliit.Picker.Which.Mode => edit(state: closed, change: fn(d) => Spliit.Draft.with_mode(d, mode: mode_of(value), digits: digits)),
+    Spliit.Picker.Which.StatsPeriod => with_look(state: state, look: Spliit.Stats.Look { ..state.look, period: Spliit.Stats.period_of(value) }),
+    Spliit.Picker.Which.StatsGrouping => (State { ..closed, look: Spliit.Stats.Look { ..state.look, is_detailed: value == "category" } }, []),
   }
 }
 
@@ -683,7 +844,7 @@ fn press(
       (State { ..state, open: None }, [])
     } else if key == "Enter" || key == " " && !Spliit.Picker.has_search(open.which) {
       match Array.first(Array.drop(matches, open.highlighted)) {
-        Some(choice) => pick(state: state, which: open.which, value: choice.value),
+        Some(choice) => choose(state: state, which: open.which, value: choice.value),
         None => (state, []),
       }
     } else {
@@ -790,17 +951,22 @@ pub fn on_ui(
     UiMsg.Closed => (State { ..state, open: None, menu: "" }, []),
     UiMsg.Searched(search) => (State { ..state, open: Option.map(state.open, f: fn(o) => Spliit.Picker.Open { ..o, search: search, highlighted: 0 }) }, []),
     UiMsg.Pressed { which, key } => press(state: state, which: which, key: key),
-    UiMsg.Picked { which, value } => pick(state: state, which: which, value: value),
+    UiMsg.Picked { which, value } => choose(state: state, which: which, value: value),
     UiMsg.TitleTyped(title) => edit(state: state, change: fn(d) => Spliit.Draft.Draft { ..d, title: title }),
-    UiMsg.DayTyped(day) => edit(state: state, change: fn(d) => Spliit.Draft.Draft { ..d, day: day }),
+    UiMsg.DayTyped(day) => edit_rated(state: state, change: fn(d) => Spliit.Draft.Draft { ..d, day: day }),
     UiMsg.AmountTyped(raw) => edit(state: state, change: fn(d) => Spliit.Draft.with_amount(d, raw: raw, digits: digits)),
+    UiMsg.PaidTyped(raw) => edit(state: state, change: fn(d) => Spliit.Draft.with_paid(d, raw: raw, digits: digits)),
+    UiMsg.RateTyped(raw) => edit(state: state, change: fn(d) => Spliit.Draft.with_rate(d, rate: Spliit.Money.clean(raw, digits: None), digits: digits)),
+    UiMsg.RateToggled => edit_rated(state: state, change: fn(d) => Spliit.Draft.Draft { ..d, is_custom: !d.is_custom }),
+    UiMsg.RateRefreshed => (State { ..state, quote: None, round: state.round + 1 }, []),
     UiMsg.NotesTyped(notes) => edit(state: state, change: fn(d) => Spliit.Draft.Draft { ..d, notes: notes }),
-    UiMsg.ReimbursementTicked => edit(state: state, change: fn(d) => Spliit.Draft.Draft { ..d, is_reimbursement: !d.is_reimbursement }),
+    UiMsg.ReimbursementTicked => edit(state: state, change: fn(d) => Spliit.Draft.with_reimbursement(d, is_on: !d.is_reimbursement, digits: digits)),
     UiMsg.DefaultTicked => edit(state: state, change: fn(d) => Spliit.Draft.Draft { ..d, is_default: !d.is_default }),
     UiMsg.AdvancedToggled => edit(state: state, change: fn(d) => Spliit.Draft.Draft { ..d, is_advanced: !d.is_advanced }),
     UiMsg.EverybodyToggled => edit(state: state, change: fn(d) => Spliit.Draft.with_all(d, is_on: Array.len(Spliit.Draft.chosen(d)) != Array.len(d.rows), digits: digits)),
     UiMsg.RowTicked(participant) => edit(state: state, change: fn(d) => Spliit.Draft.with_row(d, participant: participant, is_on: !Array.any(Spliit.Draft.chosen(d), fn(r) => r.participant == participant), digits: digits)),
     UiMsg.ShareTyped { participant, raw } => edit(state: state, change: fn(d) => Spliit.Draft.with_share(d, participant: participant, raw: raw, digits: digits)),
+    UiMsg.PaidShareTyped { participant, raw } => edit(state: state, change: fn(d) => Spliit.Draft.with_paid_share(d, participant: participant, raw: raw, digits: digits)),
     UiMsg.ExpenseSent => send_expense(state: state),
     UiMsg.ListSearched(search) => (
       State {
@@ -838,6 +1004,17 @@ pub fn on_ui(
       (State { ..state, is_busy: true }, [Cmd.FindGroup(state.url)])
     },
     UiMsg.CardsRetried => (with_cards(state: state), []),
+    UiMsg.RangeTyped { is_start, raw } => with_look(
+      state: state,
+      look: if is_start {
+        Spliit.Stats.Look { ..state.look, from: raw }
+      } else {
+        Spliit.Stats.Look { ..state.look, to: raw }
+      },
+    ),
+    UiMsg.ChartPicked { is_columns } => (State { ..state, look: Spliit.Stats.Look { ..state.look, is_columns: is_columns } }, []),
+    UiMsg.RoundTicked => (State { ..state, look: Spliit.Stats.Look { ..state.look, is_rounded: !state.look.is_rounded } }, []),
+    UiMsg.PickOpened(pick) => (open_pick(state: state, pick: pick), []),
     UiMsg.DeleteConfirmed => match page_of(state) {
       Some(page) => if state.is_busy {
         (state, [])
@@ -986,7 +1163,7 @@ fn arrived(
   page: Spliit.Group.Page,
 ) -> (State, Array(Cmd))
 = (
-  with_draft(state: State { ..state, content: Content.Shown(kept(state, page: page)), wanted: None }),
+  with_figures(state: with_draft(state: State { ..state, content: Content.Shown(kept(state, page: page)), wanted: None }), is_new: false),
   if page.is_due {
     [Cmd.ReadActive(page.group), Cmd.CatchUp(page.group.id)]
   } else {
@@ -1041,7 +1218,7 @@ pub fn on_server(
   ServerMsg.PartFailed => (State { ..state, part: None }, []),
   ServerMsg.CaughtUp(page) => match page_of(state) {
     Some(old) => if old.group.id == page.group.id {
-      (State { ..state, content: Content.Shown(page) }, [])
+      (with_figures(state: State { ..state, content: Content.Shown(page) }, is_new: true), [])
     } else {
       (state, [])
     },
@@ -1126,6 +1303,18 @@ pub fn on_server(
   } else {
     (state, [])
   },
+  -- Another period may have been chosen since.
+  ServerMsg.FiguresLoaded { id, figures } => if Spliit.Routes.group_id(state.route) == Some(id) && figures.range == Spliit.Stats.range_of(state.look, today: state.today) {
+    (State { ..state, aside: None, figures: Some(figures) }, [])
+  } else {
+    (state, [])
+  },
+  ServerMsg.ItemsLoaded { id, pick, items } => if Spliit.Routes.group_id(state.route) == Some(id) && state.dialog == Some(Dialog.Picked(pick)) {
+    (State { ..state, part: None, items: Some(items) }, [])
+  } else {
+    (state, [])
+  },
+  ServerMsg.RateLoaded(quote) => (with_answer(state: State { ..state, quote: Some(quote) }), []),
   ServerMsg.ClockRead { zone, today } => match Spliit.Day.parse(today) {
     Some(day) => (with_clock(state: state, zone: zone, today: day), []),
     None => (state, []),

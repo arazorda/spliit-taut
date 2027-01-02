@@ -146,6 +146,14 @@ pub fn is_settings(
   Route.Home | Route.Groups | Route.CreateGroup | Route.CreateExpense { .. } | Route.EditExpense { .. } | Route.Missing(_) => false,
 }
 
+pub fn is_stats(
+  _ route: Route,
+) -> Bool
+= match route {
+  Route.Group { tab, .. } => tab == Tab.Stats,
+  Route.Home | Route.Groups | Route.CreateGroup | Route.CreateExpense { .. } | Route.EditExpense { .. } | Route.Missing(_) => false,
+}
+
 pub fn is_activity(
   _ route: Route,
 ) -> Bool

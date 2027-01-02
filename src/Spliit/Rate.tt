@@ -1,0 +1,167 @@
+-- What one unit of a currency is worth in another. The sums are exact: no amount goes through a floating number.
+module Spliit.Rate
+realm shared
+
+import Core.Array
+import Core.Float64
+import Core.Int
+import Core.Option
+import Core.Text
+import TautIntl.Show
+
+-- `mantissa` / 10 ^ `places`: 1.25 is 125 with two places.
+struct Rate {
+  mantissa: Int,
+  places: Int,
+}
+
+fn digits_in(
+  _ raw: Text,
+) -> Array(Int)
+= Array.map(Text.scalars(raw), fn(c) => c - 48)
+
+fn without_zeros(
+  _ digits: Array(Int),
+) -> Array(Int)
+= match Array.last(digits) {
+  Some(0) => without_zeros(Array.take(digits, Array.len(digits) - 1)),
+  Some(_) | None => digits,
+}
+
+-- Reads "1.25". What is not a number above zero gives None. Decimals that no amount can feel are cut off.
+fn read(
+  _ raw: Text,
+) -> Option(Rate)
+= {
+  let parts = Text.split(raw, ".")
+  let all = Array.flat_map(parts, fn(p) => digits_in(p))
+  let whole = Text.scalar_count(Array.get(parts, 0))
+  if Array.len(parts) > 2 || Array.len(all) == 0 || Array.len(all) > 60 || whole > 7 || Array.any(all, fn(d) => d < 0 || d > 9) {
+    None
+  } else {
+    let decimals = without_zeros(Array.take(Array.drop(all, whole), Int.min(14 - whole, 10)))
+    let mantissa = Array.fold(Array.concat(Array.take(all, whole), ys: decimals), init: 0, step: fn(acc, d) => acc * 10 + d)
+    if mantissa > 0 {
+      Some(Rate { mantissa: mantissa, places: Array.len(decimals) })
+    } else {
+      None
+    }
+  }
+}
+
+pub fn is_rate(
+  _ raw: Text,
+) -> Bool
+= match read(raw) {
+  Some(_rate) => true,
+  None => false,
+}
+
+-- Long division, digit by digit: each step adds `part` to ten times what came before, and divides by `by`.
+fn divided(
+  parts: Array(Int),
+  by: Int,
+) -> Option(Int)
+= {
+  let done = Array.fold(
+    parts,
+    init: (0, 0),
+    step: fn(acc, part) => if acc.0 > most {
+      acc
+    } else {
+      let rest = acc.1 * 10 + part
+      (acc.0 * 10 + rest / by, rest % by)
+    },
+  )
+  let rounded = if done.1 >= by - done.1 {
+    done.0 + 1
+  } else {
+    done.0
+  }
+  if rounded > most {
+    None
+  } else {
+    Some(rounded)
+  }
+}
+
+-- The largest amount of an expense.
+let most: Int = 1_000_000_000
+
+fn zeros(
+  _ count: Int,
+) -> Array(Int)
+= digits_in(Text.repeat("0", Int.max(count, 0)))
+
+fn signed(
+  _ size: Option(Int),
+  like: Int,
+) -> Option(Int)
+= Option.map(
+  size,
+  f: fn(n) => if like < 0 {
+    0 - n
+  } else {
+    n
+  },
+)
+
+-- `minor` of a currency with `from` decimals, in one with `to` decimals. A half goes up. None when it is too large.
+pub fn times(
+  _ minor: Int,
+  rate: Text,
+  from: TautIntl.Show.Digits,
+  to: TautIntl.Show.Digits,
+) -> Option(Int)
+= match read(rate) {
+  None => None,
+  Some(r) => {
+    let places = r.places + TautIntl.Show.Digits.to_int(from) - TautIntl.Show.Digits.to_int(to)
+    let size = Int.min(Int.abs(minor), most)
+    let parts = Array.map(Array.concat(digits_in(Int.to_text(r.mantissa)), ys: zeros(0 - places)), fn(d) => d * size)
+    signed(divided(parts: parts, by: Int.pow(10, exponent: Int.max(places, 0))), like: minor)
+  },
+}
+
+-- The other way round: what `minor` was before `times`.
+pub fn over(
+  _ minor: Int,
+  rate: Text,
+  from: TautIntl.Show.Digits,
+  to: TautIntl.Show.Digits,
+) -> Option(Int)
+= match read(rate) {
+  None => None,
+  Some(r) => {
+    let places = r.places + TautIntl.Show.Digits.to_int(to) - TautIntl.Show.Digits.to_int(from)
+    let parts = Array.concat(digits_in(Int.to_text(Int.min(Int.abs(minor), most))), ys: zeros(places))
+    signed(divided(parts: parts, by: r.mantissa * Int.pow(10, exponent: Int.max(0 - places, 0))), like: minor)
+  },
+}
+
+-- The text of a rate that came as a JSON number.
+pub fn of_float(
+  _ rate: Float64,
+) -> Option(Text)
+= {
+  let raw = Float64.to_text(rate)
+  if is_rate(raw) {
+    Some(raw)
+  } else {
+    None
+  }
+}
+
+test "80 euros at 1.25" = times(8_000, rate: "1.25", from: 2, to: 2) == Some(10_000) && over(5_000, rate: "1.25", from: 2, to: 2) == Some(4_000)
+
+test "a half goes up, where a floating number loses it" = times(100, rate: "1.005", from: 2, to: 2) == Some(101) && times(-100, rate: "1.005", from: 2, to: 2) == Some(-101)
+
+test "currencies without decimals" = times(1_000, rate: "0.0064", from: 0, to: 2) == Some(640) && over(640, rate: "0.0064", from: 2, to: 0) == Some(1_000) && times(150, rate: "83452", from: 2, to: 0) == Some(125_178)
+
+test "three decimals and a tiny rate" = times(1_000_000_000, rate: "0.000016892", from: 2, to: 3) == Some(168_920) && over(168_920, rate: "0.000016892", from: 3, to: 2) == Some(1_000_000_000)
+
+test "nothing overflows" = times(1_000_000_000, rate: "9999999", from: 0, to: 4) == None && over(1_000_000_000, rate: "0.00000000001", from: 0, to: 4) == None && times(1_000_000_000, rate: "0.99999999999", from: 4, to: 0) == Some(100_000) && over(1_000_000_000, rate: "9999999", from: 4, to: 0) == Some(0)
+
+test "what is a rate" = Array.map(["1.25", ".5", "3.", "", "0", "0.00", "-1", "1.2.3", "a", "12345678", "1.095712345678901234"], fn(raw) => is_rate(raw)) == [true, true, true, false, false, false, false, false, false, false, true]
+
+test "rates from JSON" = Array.map([1.25, 83452.0, 0.000016892, 0.0, 1234567.5, -2.0], fn(n) => of_float(n)) == [Some("1.25"), Some("83452"), Some("0.000016892"), None, Some("1234567.5"), None]

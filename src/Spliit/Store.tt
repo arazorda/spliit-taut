@@ -9,6 +9,7 @@ import Spliit.Day
 import Spliit.Group
 import Spliit.Money
 import Spliit.Split
+import Spliit.Stats
 import Std.Sql
 import Std.SqlAsync
 
@@ -363,7 +364,7 @@ fn expenses(
       is_reimbursement: e.is_reimbursement,
       documents: e.documents,
       original: match (e.original_amount, e.original_currency) {
-        (Some(amount), Some(code)) => Some(Spliit.Group.Original { amount: amount, currency: code, rate: Option.with_default(e.rate, default: "1") }),
+        (Some(amount), Some(code)) => Some(Spliit.Group.Original { amount: amount, currency: code, rate: Option.with_default(e.rate, default: "") }),
         (None, None) | (None, Some(_)) | (Some(_), None) => None,
       },
       notes: Option.with_default(e.notes, default: ""),
@@ -463,6 +464,55 @@ pub fn page(
     }
     Some(Spliit.Group.Page { group: group_of(g: row), expenses: first.expenses, has_more: first.has_more, balances: balances(group_id: id).await?, named: named, is_due: row.is_due })
   },
+}
+
+-- Statistics ---------------------------------------------------------------------------------------------------------
+-- What the group spent in `range`, newest first.
+pub fn spending(
+  group_id: Text,
+  range: Spliit.Stats.Range,
+) -> Array(Spliit.Group.Expense)
+  fails Std.Sql.SqlError
+  uses { Std.SqlAsync.AsyncDb, Async }
+= {
+  let from = Option.with_default(Option.map(range.from, f: fn(d) => Spliit.Day.Day.to_int(d)), default: -700_000)
+  let to = Option.with_default(Option.map(range.to, f: fn(d) => Spliit.Day.Day.to_int(d)), default: 2_900_000)
+  expenses(
+    rest: Std.SqlAsync.read(
+      sql: \\WHERE e."groupId" = ? AND NOT e."isReimbursement" AND e."expenseDate" BETWEEN DATE '1970-01-01' + ?::int AND DATE '1970-01-01' + ?::int
+      \\ORDER BY e."expenseDate" DESC, e."createdAt" DESC
+      ,
+      params: [Std.Sql.SqlParam.Text(group_id), Std.Sql.SqlParam.Int(from), Std.Sql.SqlParam.Int(to)],
+    ),
+  ).await?
+}
+
+@derive(Schema)
+struct RepeatingRow {
+  repeat: Text,
+  count: Int,
+  total: Int,
+}
+
+-- The expenses that still come again. Of a chain of copies, that is the last one.
+pub fn repeating(
+  group_id: Text,
+) -> Array(Spliit.Stats.Repeating)
+  fails Std.Sql.SqlError
+  uses { Std.SqlAsync.AsyncDb, Async }
+= {
+  let rows = Std.SqlAsync.all(
+    q: Std.SqlAsync.read(
+      sql: \\SELECT e."recurrenceRule"::text AS repeat, COUNT(*)::int AS count, SUM(e.amount)::bigint AS total
+      \\FROM "RecurringExpenseLink" l JOIN "Expense" e ON e.id = l."currentFrameExpenseId"
+      \\WHERE l."groupId" = ? AND l."nextExpenseCreatedAt" IS NULL AND e."recurrenceRule" <> 'NONE' AND NOT e."isReimbursement"
+      \\GROUP BY e."recurrenceRule" ORDER BY e."recurrenceRule"
+      ,
+      params: [Std.Sql.SqlParam.Text(group_id)],
+    ),
+    row: RepeatingRow.schema,
+  ).await?
+  Array.map(rows, fn(r) => Spliit.Stats.Repeating { repeat: Spliit.Group.repeat_of(r.repeat), count: r.count, total: r.total })
 }
 
 -- Repeated expenses ------------------------------------------------------------------------------------------------
@@ -589,6 +639,18 @@ fn given(
     } else {
       Std.Sql.SqlParam.Null
     },
+    match input.original {
+      Some(o) => Std.Sql.SqlParam.Int(o.amount),
+      None => Std.Sql.SqlParam.Null,
+    },
+    match input.original {
+      Some(o) => Std.Sql.SqlParam.Text(o.currency),
+      None => Std.Sql.SqlParam.Null,
+    },
+    match input.original {
+      Some(o) => Std.Sql.SqlParam.Text(o.rate),
+      None => Std.Sql.SqlParam.Null,
+    },
   ]
 }
 
@@ -610,7 +672,7 @@ pub fn add_expense(
   q: Std.SqlAsync.write(
     sql: \\WITH given AS (
     \\  SELECT ?::text AS id, ?::text AS group_id, ?::text AS by, ?::text AS paid_by, ?::jsonb AS shares, ?::text AS title, ?::int AS category, ?::int AS amount, DATE '1970-01-01' + ?::int AS day,
-    \\   ?::"SplitMode" AS mode, ?::boolean AS is_reimbursement, NULLIF(?::text, '') AS notes, ?::"RecurrenceRule" AS repeat, DATE '1970-01-01' + ?::int AS next, ?::int AS anchor
+    \\   ?::"SplitMode" AS mode, ?::boolean AS is_reimbursement, NULLIF(?::text, '') AS notes, ?::"RecurrenceRule" AS repeat, DATE '1970-01-01' + ?::int AS next, ?::int AS anchor, ?::int AS original_amount, ?::text AS original_currency, NULLIF(?::text, '')::numeric AS rate
     \\ ),
     \\ shares AS (SELECT s.value->>0 AS participant, (s.value->>1)::int AS shares, s.ordinality FROM given, jsonb_array_elements(given.shares) WITH ORDINALITY s),
     \\ valid AS (
@@ -620,8 +682,8 @@ pub fn add_expense(
     \\  )
     \\ ),
     \\ e AS (
-    \\  INSERT INTO "Expense" (id, "groupId", "paidById", title, "categoryId", amount, "expenseDate", "splitMode", "isReimbursement", notes, "recurrenceRule")
-    \\  SELECT v.id, v.group_id, v.paid_by, v.title, v.category, v.amount, v.day, v.mode, v.is_reimbursement, v.notes, v.repeat FROM valid v
+    \\  INSERT INTO "Expense" (id, "groupId", "paidById", title, "categoryId", amount, "expenseDate", "splitMode", "isReimbursement", notes, "recurrenceRule", "originalAmount", "originalCurrency", "conversionRate")
+    \\  SELECT v.id, v.group_id, v.paid_by, v.title, v.category, v.amount, v.day, v.mode, v.is_reimbursement, v.notes, v.repeat, v.original_amount, v.original_currency, v.rate FROM valid v
     \\  ON CONFLICT (id) DO NOTHING RETURNING id
     \\ ),
     \\ f AS (INSERT INTO "ExpensePaidFor" ("expenseId", "participantId", shares) SELECT e.id, s.participant, s.shares FROM e, shares s ORDER BY s.ordinality),
@@ -643,7 +705,7 @@ pub fn change_expense(
   q: Std.SqlAsync.write(
     sql: \\WITH given AS (
     \\  SELECT ?::text AS id, ?::text AS group_id, ?::text AS by, ?::text AS paid_by, ?::jsonb AS shares, ?::text AS title, ?::int AS category, ?::int AS amount, DATE '1970-01-01' + ?::int AS day,
-    \\   ?::"SplitMode" AS mode, ?::boolean AS is_reimbursement, NULLIF(?::text, '') AS notes, ?::"RecurrenceRule" AS repeat, DATE '1970-01-01' + ?::int AS next, ?::int AS anchor
+    \\   ?::"SplitMode" AS mode, ?::boolean AS is_reimbursement, NULLIF(?::text, '') AS notes, ?::"RecurrenceRule" AS repeat, DATE '1970-01-01' + ?::int AS next, ?::int AS anchor, ?::int AS original_amount, ?::text AS original_currency, NULLIF(?::text, '')::numeric AS rate
     \\ ),
     \\ shares AS (SELECT s.value->>0 AS participant, (s.value->>1)::int AS shares, s.ordinality FROM given, jsonb_array_elements(given.shares) WITH ORDINALITY s),
     \\ valid AS (
@@ -654,7 +716,7 @@ pub fn change_expense(
     \\ ),
     \\ old AS (SELECT e.id, COALESCE(e."recurrenceRule", 'NONE') AS repeat, e."expenseDate"::date AS day FROM "Expense" e JOIN valid v ON v.id = e.id AND v.group_id = e."groupId" FOR UPDATE OF e),
     \\ e AS (
-    \\  UPDATE "Expense" x SET "paidById" = v.paid_by, title = v.title, "categoryId" = v.category, amount = v.amount, "expenseDate" = v.day, "splitMode" = v.mode, "isReimbursement" = v.is_reimbursement, notes = v.notes, "recurrenceRule" = v.repeat
+    \\  UPDATE "Expense" x SET "paidById" = v.paid_by, title = v.title, "categoryId" = v.category, amount = v.amount, "expenseDate" = v.day, "splitMode" = v.mode, "isReimbursement" = v.is_reimbursement, notes = v.notes, "recurrenceRule" = v.repeat, "originalAmount" = v.original_amount, "originalCurrency" = v.original_currency, "conversionRate" = v.rate
     \\  FROM valid v, old WHERE x.id = old.id RETURNING x.id
     \\ ),
     \\ gone AS (DELETE FROM "ExpensePaidFor" f USING e WHERE f."expenseId" = e.id AND f."participantId" NOT IN (SELECT participant FROM shares)),

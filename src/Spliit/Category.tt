@@ -30,6 +30,19 @@ pub fn grouping_name(
   _ => t.categories.uncategorized.heading,
 }
 
+pub fn grouping_icon(
+  _ grouping: Int,
+) -> Spliit.Icon.Icon
+= match grouping {
+  1 => Spliit.Icon.Icon.FerrisWheel,
+  2 => Spliit.Icon.Icon.Utensils,
+  3 => Spliit.Icon.Icon.Home,
+  4 => Spliit.Icon.Icon.HandHelping,
+  5 => Spliit.Icon.Icon.Bus,
+  6 => Spliit.Icon.Icon.PlugZap,
+  _ => Spliit.Icon.Icon.Banknote,
+}
+
 pub fn name(
   _ id: Int,
   t: Spliit.Words.Words,

@@ -26,6 +26,38 @@ fn parts(
   Parts { year: utc.year, month: utc.month, day: utc.day }
 }
 
+-- The months since the year 0: the first one of 2026 is 24312.
+pub fn month_of(
+  _ at: Day,
+) -> Int
+= {
+  let p = parts(at)
+  p.year * 12 + p.month - 1
+}
+
+pub fn first_day(
+  _ month: Int,
+) -> Day
+= near(first_of(month))
+
+-- "Jul 2026", or "July 2026" when `is_long`.
+pub fn show_month(
+  _ month: Int,
+  is_long: Bool,
+  has_year: Bool,
+  locale: Text,
+) -> Text
+= TautIntl.Show.month(
+  locale: locale,
+  style: if is_long {
+    TautIntl.Show.MonthStyle.LongMonth
+  } else {
+    TautIntl.Show.MonthStyle.ShortMonth
+  },
+  has_year: has_year,
+  iso: Text.join(Array.take(Text.split(iso(first_day(month)), "-"), 2), "-"),
+)
+
 pub fn of_ms(
   _ ms: Int,
 ) -> Day

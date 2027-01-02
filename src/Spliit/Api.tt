@@ -3,6 +3,7 @@ realm shared
 
 import Core.Option
 import Spliit.Group
+import Spliit.Stats
 
 pub error Refused =
   | Unknown
@@ -93,6 +94,24 @@ pub remote fn activities(
   group: Text,
   offset: Int,
 ) -> Spliit.Group.Log
+  fails { Refused }
+  uses { Async }
+  auth public
+
+pub remote fn group_figures(
+  group: Text,
+  range: Spliit.Stats.Range,
+) -> Spliit.Stats.Figures
+  fails { Refused }
+  uses { Async }
+  auth public
+
+-- The expenses behind a category or a month.
+pub remote fn picked_expenses(
+  group: Text,
+  range: Spliit.Stats.Range,
+  pick: Spliit.Stats.Pick,
+) -> Array(Spliit.Stats.Item)
   fails { Refused }
   uses { Async }
   auth public

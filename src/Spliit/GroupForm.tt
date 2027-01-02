@@ -211,7 +211,7 @@ view form_of(
         div(class: "grid sm:grid-cols-2 gap-4") {
           div(class: "col-span-2 md:col-span-1 space-y-2") {
             Spliit.Ui.field_label(target: "active-user", words: Spliit.Machine.t.group_form.settings.active_user_field.label, is_wrong: false)
-            Spliit.Ui.short_list(state: state, which: Spliit.Picker.Which.ActiveUser, field: "active-user", test_id: "active-user", placeholder: Spliit.Machine.t.group_form.settings.active_user_field.none)
+            Spliit.Ui.short_list(state: state, which: Spliit.Picker.Which.ActiveUser, field: "active-user", test_id: "active-user", placeholder: Spliit.Machine.t.group_form.settings.active_user_field.none, look: Spliit.Ui.wide, name: "")
             Spliit.Ui.hint(words: Spliit.Machine.t.group_form.settings.active_user_field.description)
           }
         }

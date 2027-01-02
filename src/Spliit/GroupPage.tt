@@ -469,7 +469,7 @@ view stake_line(
   }
 }
 
-fn money(
+pub fn money(
   _ amount: Int,
   group: Spliit.Group.Group,
 ) -> Text
@@ -506,6 +506,16 @@ view card(
         },
       ) {
         text(money(expense.amount, group: group))
+      }
+      match expense.original {
+        Some(o) => {
+          if o.currency != group.currency_code {
+            div(class: "text-xs text-muted-foreground tabular-nums whitespace-nowrap") {
+              text(Spliit.Money.show(o.amount, currency: Spliit.Group.currency(code: o.currency, symbol: o.currency), locale: Spliit.Machine.locale))
+            }
+          }
+        },
+        None => {},
       }
       div(class: "text-xs text-muted-foreground") {}
       div(class: "text-xs text-muted-foreground") {
@@ -595,7 +605,7 @@ view balance_row(
           text(money(amount, group: page.group))
         }
         if amount != 0 {
-          div(class: "absolute top-1 h-7 z-10 bg-green-200 dark:bg-green-800 left-0 rounded-r-lg border border-green-300 dark:border-green-700", style_vars: { width: width(amount, balances: page.balances) }) {}
+          div(class: "absolute top-1 h-7 z-10 bg-green-200 dark:bg-green-800 left-0 rounded-r-lg border border-green-300 dark:border-green-700 w-[var(--width)]", style_vars: { width: width(amount, balances: page.balances) }) {}
         }
       }
     }
@@ -608,7 +618,7 @@ view balance_row(
         div(class: "absolute inset-0 p-2 z-20") {
           text(money(amount, group: page.group))
         }
-        div(class: "absolute top-1 h-7 z-10 bg-red-200 dark:bg-red-800 right-0 rounded-l-lg border border-red-300 dark:border-red-700", style_vars: { width: width(amount, balances: page.balances) }) {}
+        div(class: "absolute top-1 h-7 z-10 bg-red-200 dark:bg-red-800 right-0 rounded-l-lg border border-red-300 dark:border-red-700 w-[var(--width)]", style_vars: { width: width(amount, balances: page.balances) }) {}
       }
     }
   }

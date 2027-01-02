@@ -9,6 +9,7 @@ import Core.Text
 import Spliit.Day
 import Spliit.Group
 import Spliit.Money
+import Spliit.Rate
 import Spliit.Routes
 import Spliit.Split
 import TautIntl.Show
@@ -25,6 +26,8 @@ pub struct Row {
   is_on: Bool,
   raw: Text,
   touch: Touch,
+  -- The part in the currency of the expense, when it was typed in that.
+  paid: Text,
 }
 
 pub struct Draft {
@@ -36,6 +39,13 @@ pub struct Draft {
   is_reimbursement: Bool,
   notes: Text,
   repeat: Spliit.Group.Repeat,
+  -- The currency of the group, or "" when it has none of its own. Then nothing can be converted.
+  home: Text,
+  -- The currency of the expense, what was paid in it, and what one unit of it is worth in that of the group.
+  currency: Text,
+  paid: Text,
+  rate: Text,
+  is_custom: Bool,
   rows: Array(Row),
   mode: Spliit.Split.SplitMode,
   is_advanced: Bool,
@@ -57,6 +67,7 @@ pub type Problem =
   | PercentageSum
   | AmountSum
   | NotesLong
+  | RateZero
 
 pub type Place =
   | Title
@@ -65,6 +76,8 @@ pub type Place =
   | PaidBy
   | PaidFor
   | Notes
+  | Paid
+  | Rate
 
 pub struct Fault {
   place: Place,
@@ -75,7 +88,7 @@ fn row(
   p: Spliit.Group.Participant,
   is_on: Bool,
 ) -> Row
-= Row { participant: p.id, name: p.name, is_on: is_on, raw: "1", touch: Touch.Untouched }
+= Row { participant: p.id, name: p.name, is_on: is_on, raw: "1", touch: Touch.Untouched, paid: "" }
 
 -- An empty form, or the repayment of a "Mark as paid" link. `reimbursement` is the title of the latter.
 pub fn start(
@@ -86,7 +99,7 @@ pub fn start(
   reimbursement: Text,
 ) -> Draft
 = {
-  let empty = Draft { title: "", day: Spliit.Day.iso(today), category: 0, amount: "0", paid_by: paid_by, is_reimbursement: false, notes: "", repeat: Spliit.Group.Repeat.Once, rows: Array.map(group.participants, fn(p) => row(p: p, is_on: true)), mode: Spliit.Split.SplitMode.Evenly, is_advanced: false, is_default: false, is_checked: false, is_split_checked: false }
+  let empty = Draft { title: "", day: Spliit.Day.iso(today), category: 0, amount: "0", paid_by: paid_by, is_reimbursement: false, notes: "", repeat: Spliit.Group.Repeat.Once, home: group.currency_code, currency: group.currency_code, paid: "", rate: "", is_custom: false, rows: Array.map(group.participants, fn(p) => row(p: p, is_on: true)), mode: Spliit.Split.SplitMode.Evenly, is_advanced: false, is_default: false, is_checked: false, is_split_checked: false }
   match prefill {
     None => empty,
     Some(p) => {
@@ -119,17 +132,167 @@ pub fn of_expense(
   let rows = Array.map(
     group.participants,
     fn(p) => match Array.find(expense.paid_for, fn(s) => s.participant == p.id) {
-      Some(share) => Row { participant: p.id, name: p.name, is_on: true, raw: raw_of(share: share, mode: expense.mode, digits: digits), touch: Touch.Typed },
+      Some(share) => Row { participant: p.id, name: p.name, is_on: true, raw: raw_of(share: share, mode: expense.mode, digits: digits), touch: Touch.Typed, paid: "" },
       None => row(p: p, is_on: false),
     },
   )
-  Draft { title: expense.title, day: Spliit.Day.iso(expense.day), category: expense.category, amount: Spliit.Money.plain(expense.amount, digits: digits), paid_by: expense.paid_by, is_reimbursement: expense.is_reimbursement, notes: expense.notes, repeat: expense.repeat, rows: rows, mode: expense.mode, is_advanced: expense.mode != Spliit.Split.SplitMode.Evenly, is_default: false, is_checked: false, is_split_checked: false }
+  let original = Option.with_default(expense.original, default: Spliit.Group.Original { amount: 0, currency: group.currency_code, rate: "" })
+  let paid = if original.amount == 0 {
+    ""
+  } else {
+    Spliit.Money.fixed(original.amount, digits: digits_of(original.currency))
+  }
+  Draft { title: expense.title, day: Spliit.Day.iso(expense.day), category: expense.category, amount: Spliit.Money.plain(expense.amount, digits: digits), paid_by: expense.paid_by, is_reimbursement: expense.is_reimbursement, notes: expense.notes, repeat: expense.repeat, home: group.currency_code, currency: original.currency, paid: paid, rate: original.rate, is_custom: original.amount != 0, rows: rows, mode: expense.mode, is_advanced: expense.mode != Spliit.Split.SplitMode.Evenly, is_default: false, is_checked: false, is_split_checked: false }
 }
 
 pub fn is_income(
   _ draft: Draft,
 ) -> Bool
 = Text.starts_with(draft.amount, "-") && draft.amount != "-" && draft.amount != "-0"
+
+pub fn digits_of(
+  _ currency: Text,
+) -> TautIntl.Show.Digits
+= Spliit.Group.currency(code: currency, symbol: "").digits
+
+pub fn is_foreign(
+  _ draft: Draft,
+) -> Bool
+= draft.home != "" && draft.currency != draft.home
+
+-- Follows a change to what the conversion depends on. An expense was paid in its currency, and the amount for the group
+-- comes from that. A repayment settles an amount of the group, and what to transfer comes from that.
+fn converted(
+  _ draft: Draft,
+  digits: TautIntl.Show.Digits,
+) -> Draft
+= if !is_foreign(draft) {
+  draft
+} else if draft.is_reimbursement {
+  let foreign_digits = digits_of(draft.currency)
+  let paid = Option.with_default(Spliit.Rate.over(minor_of(draft.amount, digits: digits), rate: draft.rate, from: digits, to: foreign_digits), default: 0)
+  Draft {
+    ..draft,
+    paid: if paid == 0 {
+      ""
+    } else {
+      Spliit.Money.fixed(paid, digits: foreign_digits)
+    },
+  }
+} else {
+  let foreign_digits = digits_of(draft.currency)
+  match Spliit.Rate.times(minor_of(draft.paid, digits: foreign_digits), rate: draft.rate, from: foreign_digits, to: digits) {
+    Some(minor) => if minor == 0 {
+      draft
+    } else {
+      with_total(draft, raw: Spliit.Money.plain(minor, digits: digits), digits: digits)
+    },
+    None => draft,
+  }
+}
+
+pub fn with_currency(
+  _ draft: Draft,
+  currency: Text,
+  digits: TautIntl.Show.Digits,
+) -> Draft
+= if currency == draft.currency {
+  draft
+} else {
+  let next = Draft { ..draft, currency: currency, rate: "", is_custom: false, rows: without_foreign(rows: draft.rows) }
+  Draft {
+    ..next,
+    paid: if draft.is_reimbursement || !is_foreign(next) {
+      ""
+    } else {
+      Spliit.Money.clean(draft.paid, digits: Some(digits_of(currency)))
+    },
+  }
+}
+
+pub fn with_paid(
+  _ draft: Draft,
+  raw: Text,
+  digits: TautIntl.Show.Digits,
+) -> Draft
+= if draft.is_reimbursement {
+  draft
+} else {
+  converted(Draft { ..draft, paid: Spliit.Money.clean(raw, digits: Some(digits_of(draft.currency))) }, digits: digits)
+}
+
+pub fn with_rate(
+  _ draft: Draft,
+  rate: Text,
+  digits: TautIntl.Show.Digits,
+) -> Draft
+= if rate == draft.rate {
+  draft
+} else {
+  converted(Draft { ..draft, rate: rate, rows: without_foreign(rows: draft.rows) }, digits: digits)
+}
+
+pub fn with_reimbursement(
+  _ draft: Draft,
+  is_on: Bool,
+  digits: TautIntl.Show.Digits,
+) -> Draft
+= if is_on {
+  converted(Draft { ..draft, is_reimbursement: true }, digits: digits)
+} else {
+  Draft { ..draft, is_reimbursement: false }
+}
+
+-- The part of a participant, typed in the currency of the expense.
+pub fn with_paid_share(
+  _ draft: Draft,
+  participant: Text,
+  raw: Text,
+  digits: TautIntl.Show.Digits,
+) -> Draft
+= {
+  let foreign_digits = digits_of(draft.currency)
+  let typed = Spliit.Money.clean(raw, digits: Some(foreign_digits))
+  let share = if Text.is_empty(typed) {
+    ""
+  } else {
+    match Spliit.Rate.times(minor_of(typed, digits: foreign_digits), rate: draft.rate, from: foreign_digits, to: digits) {
+      Some(minor) => Spliit.Money.fixed(minor, digits: digits),
+      None => "",
+    }
+  }
+  let next = with_share(draft, participant: participant, raw: share, digits: digits)
+  Draft {
+    ..next,
+    rows: Array.map(
+      next.rows,
+      fn(r) => if r.participant == participant {
+        Row { ..r, paid: typed }
+      } else {
+        r
+      },
+    ),
+  }
+}
+
+-- What a row that was emptied takes, in the currency of the expense.
+pub fn foreign_part(
+  _ draft: Draft,
+  of: Row,
+  digits: TautIntl.Show.Digits,
+) -> Text
+= {
+  let foreign_digits = digits_of(draft.currency)
+  match Spliit.Rate.over(minor_of(of.raw, digits: digits), rate: draft.rate, from: digits, to: foreign_digits) {
+    Some(minor) => Spliit.Money.fixed(minor, digits: foreign_digits),
+    None => "",
+  }
+}
+
+fn without_foreign(
+  rows: Array(Row),
+) -> Array(Row)
+= Array.map(rows, fn(r) => Row { ..r, paid: "" })
 
 pub fn chosen(
   _ draft: Draft,
@@ -182,9 +345,23 @@ pub fn minor_of(
 fn untouched(
   rows: Array(Row),
 ) -> Array(Row)
-= Array.map(rows, fn(r) => Row { ..r, touch: Touch.Untouched })
+= Array.map(rows, fn(r) => Row { ..r, touch: Touch.Untouched, paid: "" })
 
 pub fn with_amount(
+  _ draft: Draft,
+  raw: Text,
+  digits: TautIntl.Show.Digits,
+) -> Draft
+= {
+  let next = with_total(draft, raw: raw, digits: digits)
+  if next.is_reimbursement {
+    converted(next, digits: digits)
+  } else {
+    next
+  }
+}
+
+fn with_total(
   _ draft: Draft,
   raw: Text,
   digits: TautIntl.Show.Digits,
@@ -214,7 +391,7 @@ pub fn with_row(
     rows: Array.map(
       draft.rows,
       fn(r) => if r.participant == participant {
-        Row { ..r, is_on: is_on, raw: "1", touch: Touch.Untouched }
+        Row { ..r, is_on: is_on, raw: "1", touch: Touch.Untouched, paid: "" }
       } else {
         r
       },
@@ -237,7 +414,7 @@ pub fn with_all(
       fn(r) => if r.is_on == is_on {
         r
       } else {
-        Row { ..r, is_on: is_on, raw: "1", touch: Touch.Untouched }
+        Row { ..r, is_on: is_on, raw: "1", touch: Touch.Untouched, paid: "" }
       },
     ),
   },
@@ -272,7 +449,7 @@ pub fn with_share(
       rows: Array.map(
         draft.rows,
         fn(r) => if r.participant == participant {
-          Row { ..r, raw: value, touch: touch }
+          Row { ..r, raw: value, touch: touch, paid: "" }
         } else {
           r
         },
@@ -347,6 +524,36 @@ fn split_problem(
   }
 }
 
+-- An empty field is allowed: nobody has to say what was paid in the other currency.
+fn foreign_problem(
+  _ draft: Draft,
+) -> Option(Problem)
+= if !is_foreign(draft) || Text.is_empty(draft.paid) {
+  None
+} else {
+  match Spliit.Money.parse(draft.paid, digits: digits_of(draft.currency)) {
+    Some(minor) => if Spliit.Money.Minor.to_int(minor) == 0 {
+      Some(Problem.AmountZero)
+    } else {
+      None
+    },
+    None => if Text.scalar_count(draft.paid) > 7 {
+      Some(Problem.AmountBig)
+    } else {
+      Some(Problem.NoNumber)
+    },
+  }
+}
+
+fn original_of(
+  _ draft: Draft,
+) -> Option(Spliit.Group.Original)
+= if is_foreign(draft) && !Text.is_empty(draft.paid) {
+  Some(Spliit.Group.Original { amount: minor_of(draft.paid, digits: digits_of(draft.currency)), currency: draft.currency, rate: draft.rate })
+} else {
+  None
+}
+
 fn found(
   place: Place,
   problem: Option(Problem),
@@ -414,6 +621,15 @@ pub fn faults(
         None
       },
     ),
+    found(place: Place.Paid, problem: foreign_problem(draft)),
+    found(
+      place: Place.Rate,
+      problem: if is_foreign(draft) && draft.is_custom && !Text.is_empty(draft.rate) && !Spliit.Rate.is_rate(draft.rate) {
+        Some(Problem.RateZero)
+      } else {
+        None
+      },
+    ),
     found(place: Place.PaidFor, problem: split_problem(draft: draft, digits: digits)),
   ] |> Array.flat_map(fn(x) => x)
 }
@@ -438,7 +654,7 @@ pub fn read(
 ) -> Option(Spliit.Group.ExpenseInput)
 = match (Spliit.Money.parse(draft.amount, digits: digits), Spliit.Day.parse(draft.day)) {
   (Some(amount), Some(day)) => if Array.len(faults(draft, digits: digits)) == 0 {
-    Some(Spliit.Group.ExpenseInput { id: id, title: draft.title, category: draft.category, amount: amount, day: day, paid_by: draft.paid_by, paid_for: shares(draft, digits: digits), mode: draft.mode, is_reimbursement: draft.is_reimbursement, notes: draft.notes, repeat: draft.repeat })
+    Some(Spliit.Group.ExpenseInput { id: id, title: draft.title, category: draft.category, amount: amount, day: day, paid_by: draft.paid_by, paid_for: shares(draft, digits: digits), mode: draft.mode, is_reimbursement: draft.is_reimbursement, original: original_of(draft), notes: draft.notes, repeat: draft.repeat })
   } else {
     None
   },
@@ -464,6 +680,34 @@ fn raws(
   _ draft: Draft,
 ) -> Array(Text)
 = Array.map(draft.rows, fn(r) => r.raw)
+
+fn in_euros(
+  paid: Text,
+) -> Draft
+= with_rate(with_paid(with_currency(sample(), currency: "EUR", digits: 2), raw: paid, digits: 2), rate: "1.25", digits: 2)
+
+test "what was paid in euros gives the amount" = {
+  let typed = in_euros(paid: "80")
+  let doubled = with_rate(Draft { ..typed, is_custom: true }, rate: "2", digits: 2)
+  typed.amount == "100" && doubled.amount == "160" && original_of(typed) == Some(Spliit.Group.Original { amount: 8_000, currency: "EUR", rate: "1.25" })
+}
+
+test "what to transfer comes from the amount" = {
+  let paid = with_rate(with_currency(Draft { ..sample(), amount: "50", is_reimbursement: true }, currency: "EUR", digits: 2), rate: "1.25", digits: 2)
+  paid.paid == "40.00" && paid.amount == "50" && with_paid(paid, raw: "1", digits: 2) == paid && with_amount(paid, raw: "100", digits: 2).paid == "80.00" && with_amount(paid, raw: "0", digits: 2).paid == ""
+}
+
+test "back in the currency of the group nothing is left of the other" = {
+  let back = with_currency(in_euros(paid: "80"), currency: "USD", digits: 2)
+  back.amount == "100" && back.paid == "" && original_of(back) == None
+}
+
+test "parts in euros" = {
+  let halves = with_mode(with_row(in_euros(paid: "80"), participant: "c", is_on: false, digits: 2), mode: Spliit.Split.SplitMode.ByAmount, digits: 2)
+  let typed = with_paid_share(halves, participant: "a", raw: "20", digits: 2)
+  let cleared = with_paid_share(typed, participant: "a", raw: "", digits: 2)
+  raws(typed) == ["25.00", "75.00", "1"] && Array.map(typed.rows, fn(r) => r.paid) == ["20", "", ""] && raws(cleared) == ["50.00", "50.00", "1"] && Array.map(cleared.rows, fn(r) => foreign_part(cleared, of: r, digits: 2)) == ["40.00", "40.00", "0.80"]
+}
 
 fn in_amounts(
   raw: Text,
@@ -508,7 +752,7 @@ test "an expense comes back as it was sent" = {
   match read(typed, id: "e", digits: 2) {
     None => false,
     Some(input) => {
-      let sent = Spliit.Group.Expense { id: "e", title: input.title, category: 0, amount: Spliit.Money.Minor.to_int(input.amount), day: input.day, paid_by: input.paid_by, paid_for: input.paid_for, mode: input.mode, is_reimbursement: false, documents: 0, original: None, notes: "", repeat: input.repeat }
+      let sent = Spliit.Group.Expense { id: "e", title: input.title, category: 0, amount: Spliit.Money.Minor.to_int(input.amount), day: input.day, paid_by: input.paid_by, paid_for: input.paid_for, mode: input.mode, is_reimbursement: false, documents: 0, original: input.original, notes: "", repeat: input.repeat }
       let again = of_expense(sent, group: group)
       raws(again) == ["60", "40", "1"] && read(again, id: "e", digits: 2) == Some(input)
     },

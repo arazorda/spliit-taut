@@ -32,6 +32,14 @@ pub fn show(
   TautIntl.Show.money(locale: locale, currency: currency.code, digits: currency.digits, minor: minor)
 }
 
+-- Without decimals.
+pub fn show_whole(
+  _ minor: Int,
+  currency: Currency,
+  locale: Text,
+) -> Text
+= TautIntl.Show.whole_money(locale: locale, currency: currency.code, symbol: currency.symbol, digits: currency.digits, minor: minor)
+
 fn is_digit(
   _ c: Int,
 ) -> Bool

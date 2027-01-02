@@ -4,16 +4,22 @@ A port of [Spliit](https://github.com/spliit-app/spliit), the open-source app fo
 [Taut](https://github.com/arazorda/taut). The goal is an app that looks and works like the original and is faster
 and lighter.
 
-**This is work in progress.** 30 of the original's 48 browser tests pass against it.
+**This is work in progress.** 44 of the original's 48 browser tests pass against it.
 
 | Works | Missing |
 | --- | --- |
-| Create and edit a group | Statistics |
-| Add, edit, repeat, search and delete expenses | Other currencies, for expenses and for repayments |
-| All four ways to split | Install as an app, offline page |
-| Balances and repayments, "mark as paid" | Share, language and theme menus |
-| Recent, starred and archived groups | Deleting a group |
-| Activity, information, JSON and CSV export | Default splitting options |
+| Create and edit a group | Install as an app, offline page |
+| Add, edit, repeat, search and delete expenses | Share, language and theme menus |
+| Other currencies, for expenses and for repayments | Deleting a group |
+| All four ways to split | Saving the default splitting options |
+| Balances and repayments, "mark as paid" | |
+| Statistics | |
+| Recent, starred and archived groups | |
+| Activity, information, JSON and CSV export | |
+
+Three of the four tests that do not pass need the offline page. The fourth waits for the address of the original's own
+API; `e2e/list.spec.ts` tests the same behaviour here. Exchange rates come from
+[Frankfurter](https://frankfurter.dev), as in the original, and the browser asks for them.
 
 ## Run it
 
@@ -42,7 +48,7 @@ The original's own tests also run against this app: start it, then run Playwrigh
 ## Files
 
 - `src/Spliit/`: the app. `Server.tt` and `Store.tt` run on the server, `Machine.tt` is the state of the page, and
-  `Split.tt`, `Money.tt`, `Day.tt`, `Draft.tt` and `Group.tt` hold the calculations.
+  `Split.tt`, `Money.tt`, `Rate.tt`, `Stats.tt`, `Day.tt`, `Draft.tt` and `Group.tt` hold the calculations.
 - `tools/generate.ts` writes `Words.tt`, `Icon.tt`, `Category.tt` and `CurrencyList.tt` from a copy of the original.
 - `tools/styles/`: the original's Tailwind styles.
 

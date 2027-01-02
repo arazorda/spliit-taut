@@ -1,0 +1,465 @@
+-- The figures on the statistics page. The server and the browser use the same functions, so a browser that has all
+-- expenses of a group needs no server to show another period.
+module Spliit.Stats
+realm shared
+
+import Core.Array
+import Core.Int
+import Core.Option
+import Core.Text
+import Spliit.Category
+import Spliit.Day
+import Spliit.Group
+import Spliit.Money
+import Spliit.Split
+import Spliit.Words
+
+pub type Period =
+  | All
+  | ThisMonth
+  | LastThirty
+  | ThisYear
+  | Custom
+
+pub let periods: Array(Period) = [Period.All, Period.ThisMonth, Period.LastThirty, Period.ThisYear, Period.Custom]
+
+pub fn period_key(
+  _ period: Period,
+) -> Text
+= match period {
+  Period.All => "all",
+  Period.ThisMonth => "thisMonth",
+  Period.LastThirty => "last30",
+  Period.ThisYear => "thisYear",
+  Period.Custom => "custom",
+}
+
+pub fn period_of(
+  _ key: Text,
+) -> Period
+= Option.with_default(Array.find(periods, fn(p) => period_key(p) == key), default: Period.All)
+
+-- Both days belong to it. `None` is no limit.
+pub struct Range {
+  from: Option(Spliit.Day.Day),
+  to: Option(Spliit.Day.Day),
+}
+
+pub let always: Range = Range { from: None, to: None }
+
+-- What the visitor has chosen on the page. `from` and `to` are the two fields of a period of their own.
+pub struct Look {
+  period: Period,
+  from: Text,
+  to: Text,
+  is_detailed: Bool,
+  is_columns: Bool,
+  is_rounded: Bool,
+}
+
+pub let first_look: Look = Look { period: Period.All, from: "", to: "", is_detailed: false, is_columns: false, is_rounded: true }
+
+fn number(
+  _ at: Spliit.Day.Day,
+) -> Int
+= Spliit.Day.Day.to_int(at)
+
+pub fn range_of(
+  _ look: Look,
+  today: Spliit.Day.Day,
+) -> Range
+= match look.period {
+  Period.All => always,
+  Period.ThisMonth => Range { from: Some(Spliit.Day.first_day(Spliit.Day.month_of(today))), to: Some(today) },
+  Period.LastThirty => Range { from: Some(Spliit.Day.plus(today, days: -29)), to: Some(today) },
+  Period.ThisYear => Range { from: Some(Spliit.Day.first_day(Int.div_euclid(lhs: Spliit.Day.month_of(today), rhs: 12) * 12)), to: Some(today) },
+  Period.Custom => {
+    let days = Array.sort_by(Array.filter_map([look.from, look.to], fn(raw) => Spliit.Day.parse(raw)), fn(d) => number(d))
+    if Array.len(days) == 2 {
+      Range { from: Some(days[0]), to: Some(days[1]) }
+    } else {
+      Range { from: Spliit.Day.parse(look.from), to: Spliit.Day.parse(look.to) }
+    }
+  },
+}
+
+fn holds(
+  _ range: Range,
+  at: Spliit.Day.Day,
+) -> Bool
+= Option.with_default(Option.map(range.from, f: fn(from) => number(at) >= number(from)), default: true) && Option.with_default(Option.map(range.to, f: fn(to) => number(at) <= number(to)), default: true)
+
+pub struct Largest {
+  title: Text,
+  amount: Int,
+}
+
+pub struct Person {
+  participant: Text,
+  paid: Int,
+  count: Int,
+  share: Int,
+}
+
+-- What a category cost in a month. `spent` leaves out income. Months are counted from the year 0.
+pub struct Cell {
+  month: Int,
+  category: Int,
+  total: Int,
+  spent: Int,
+}
+
+-- The expenses that come again, by how often.
+pub struct Repeating {
+  repeat: Spliit.Group.Repeat,
+  count: Int,
+  total: Int,
+}
+
+pub struct Figures {
+  range: Range,
+  count: Int,
+  total: Int,
+  largest: Option(Largest),
+  first: Option(Spliit.Day.Day),
+  last: Option(Spliit.Day.Day),
+  people: Array(Person),
+  -- By month, then by category.
+  cells: Array(Cell),
+  repeating: Array(Repeating),
+}
+
+fn counted(
+  _ expenses: Array(Spliit.Group.Expense),
+  range: Range,
+) -> Array(Spliit.Group.Expense)
+= Array.filter(expenses, fn(e) => !e.is_reimbursement && holds(range, at: e.day))
+
+-- `expenses` come newest first. Reimbursements are no spending.
+pub fn figures(
+  _ expenses: Array(Spliit.Group.Expense),
+  range: Range,
+  repeating: Array(Repeating),
+) -> Figures
+= {
+  let all = counted(expenses, range: range)
+  let no_one: Array(Spliit.Split.Balance) = []
+  let balances = Array.fold(all, init: no_one, step: fn(acc, e) => Spliit.Split.add_payment(acc, payment: Spliit.Split.Payment { id: e.id, amount: e.amount, paid_by: e.paid_by, mode: e.mode, paid_for: e.paid_for }))
+  let nothing: Option(Largest) = None
+  Figures {
+    range: range,
+    count: Array.len(all),
+    total: total_of(Array.map(all, fn(e) => e.amount)),
+    largest: Array.fold(
+      all,
+      init: nothing,
+      step: fn(acc, e) => if Option.with_default(Option.map(acc, f: fn(l) => e.amount > l.amount), default: true) {
+        Some(Largest { title: e.title, amount: e.amount })
+      } else {
+        acc
+      },
+    ),
+    first: Option.map(Array.last(all), f: fn(e) => e.day),
+    last: Option.map(Array.first(all), f: fn(e) => e.day),
+    people: Array.map(balances, fn(b) => Person { participant: b.participant, paid: b.paid, count: Array.count_by(all, fn(e) => e.paid_by == b.participant), share: b.owed }),
+    cells: cells_of(all),
+    repeating: repeating,
+  }
+}
+
+fn total_of(
+  _ amounts: Array(Int),
+) -> Int
+= Array.fold(amounts, init: 0, step: fn(sum, x) => sum + x)
+
+fn cells_of(
+  _ expenses: Array(Spliit.Group.Expense),
+) -> Array(Cell)
+= {
+  let singles = Array.sort_by(Array.map(expenses, fn(e) => Cell { month: Spliit.Day.month_of(e.day), category: e.category, total: e.amount, spent: Int.max(e.amount, 0) }), fn(c) => c.month * 1_000 + c.category)
+  let done: Array(Cell) = []
+  let none: Option(Cell) = None
+  let end = Array.fold(
+    singles,
+    init: (done, none),
+    step: fn(acc, c) => match acc.1 {
+      Some(open) => if open.month == c.month && open.category == c.category {
+        (acc.0, Some(Cell { ..open, total: open.total + c.total, spent: open.spent + c.spent }))
+      } else {
+        (Array.push(acc.0, value: open), Some(c))
+      },
+      None => (acc.0, Some(c)),
+    },
+  )
+  match end.1 {
+    Some(open) => Array.push(end.0, value: open),
+    None => end.0,
+  }
+}
+
+-- All expenses are here and none of them comes again, so the figures need no server.
+pub fn is_local(
+  _ page: Spliit.Group.Page,
+) -> Bool
+= !page.has_more && Array.all(page.expenses, fn(e) => e.repeat == Spliit.Group.Repeat.Once)
+
+-- Like the original, a half goes up.
+pub fn average(
+  _ of: Figures,
+) -> Int
+= if of.count <= 0 {
+  0
+} else {
+  Int.div_euclid(lhs: 2 * of.total + of.count, rhs: 2 * of.count)
+}
+
+-- The estimate for a year, or for a month of an average year of 365.25 days.
+-- All is in parts of a 28th of a year's cost, which is a 336th of a month's.
+fn estimate(
+  _ repeating: Array(Repeating),
+  parts: Int,
+) -> Int
+  requires parts > 0
+= {
+  let sum = total_of(
+    Array.map(
+      repeating,
+      fn(r) => r.total * (match r.repeat {
+        Spliit.Group.Repeat.Once => 0,
+        Spliit.Group.Repeat.Daily => 10_227,
+        Spliit.Group.Repeat.Weekly => 1_461,
+        Spliit.Group.Repeat.Monthly => 336,
+        Spliit.Group.Repeat.Yearly => 28,
+      }),
+    ),
+  )
+  Int.div_euclid(lhs: 2 * sum + parts, rhs: 2 * parts)
+}
+
+pub fn per_month(
+  _ repeating: Array(Repeating),
+) -> Int
+= estimate(repeating, parts: 336)
+
+pub fn per_year(
+  _ repeating: Array(Repeating),
+) -> Int
+= estimate(repeating, parts: 28)
+
+-- Ten thousandths of `whole`, for the length of a bar.
+pub fn share(
+  _ part: Int,
+  of: Int,
+) -> Int
+= if of <= 0 || part <= 0 {
+  0
+} else if of > 100_000_000_000 {
+  part / 1_000_000 * 10_000 / (of / 1_000_000)
+} else {
+  (part * 20_000 + of) / (2 * of)
+}
+
+pub fn percent(
+  _ share_of: Int,
+) -> Text
+= Spliit.Money.plain(share_of, digits: 2) ++ "%"
+
+-- An amount under some key: a month, a category, or a group of categories.
+pub struct Sum {
+  key: Int,
+  amount: Int,
+}
+
+fn sums(
+  _ cells: Array(Cell),
+  key: fn(Cell) -> Int,
+  amount: fn(Cell) -> Int,
+) -> Array(Sum)
+= Array.map(Array.group_by(cells, key), fn(g) => Sum { key: g.0, amount: total_of(Array.map(g.1, amount)) })
+
+-- The costliest first.
+pub fn by_category(
+  _ of: Figures,
+) -> Array(Sum)
+= Array.sort_by(Array.filter(sums(of.cells, key: fn(c) => c.category, amount: fn(c) => c.total), fn(s) => s.amount != 0), fn(s) => -s.amount)
+
+-- No page shows more months than these, so a mistyped year does not fill it with empty ones.
+let most_months: Int = 1_200
+
+fn months_from(
+  _ first: Int,
+  to: Int,
+) -> Array(Int)
+= {
+  let start = Int.max(first, to - most_months + 1)
+  let none: Array(Int) = []
+  counted_up(none, next: start, left: Int.clamp(to - start + 1, low: 0, high: most_months))
+}
+
+fn counted_up(
+  _ done: Array(Int),
+  next: Int,
+  left: Int,
+) -> Array(Int)
+  requires left >= 0
+  decreases left
+= if left == 0 {
+  done
+} else {
+  counted_up(Array.push(done, value: next), next: next + 1, left: left - 1)
+}
+
+fn amount_at(
+  _ of: Array(Sum),
+  key: Int,
+) -> Int
+= match Array.find(of, fn(s) => s.key == key) {
+  Some(found) => found.amount,
+  None => 0,
+}
+
+-- Every month from the first one with an expense to the last one.
+pub fn by_month(
+  _ of: Figures,
+) -> Array(Sum)
+= match (Array.first(of.cells), Array.last(of.cells)) {
+  (Some(first), Some(last)) => {
+    let known = sums(of.cells, key: fn(c) => c.month, amount: fn(c) => c.total)
+    Array.map(months_from(first.month, to: last.month), fn(m) => Sum { key: m, amount: amount_at(known, key: m) })
+  },
+  (None, None) | (None, Some(_)) | (Some(_), None) => [],
+}
+
+pub struct Column {
+  month: Int,
+  spent: Int,
+  parts: Array(Sum),
+}
+
+-- The stacked chart. `kinds` are the categories, or the groups of them, in the order of every stack.
+pub struct Chart {
+  columns: Array(Column),
+  kinds: Array(Sum),
+  most: Int,
+}
+
+pub fn grouping_of(
+  _ category: Int,
+) -> Int
+= match Array.find(Spliit.Category.all, fn(c) => c.id == category) {
+  Some(found) => found.grouping,
+  None => 0,
+}
+
+pub fn chart(
+  _ of: Figures,
+  is_detailed: Bool,
+  today: Spliit.Day.Day,
+) -> Chart
+= match (Array.first(of.cells), Array.last(of.cells)) {
+  (Some(first), Some(last)) => {
+    let kind = fn(c: Cell) => if is_detailed {
+      c.category
+    } else {
+      grouping_of(c.category)
+    }
+    let name = fn(s: Sum) => if is_detailed {
+      Int.to_text(s.key)
+    } else {
+      Spliit.Category.grouping_name(s.key, t: Spliit.Words.english)
+    }
+    let kinds = Array.sort_by(Array.sort_by(Array.filter(sums(of.cells, key: kind, amount: fn(c) => c.spent), fn(s) => s.amount > 0), name), fn(s) => -s.amount)
+    let start = match of.range.from {
+      Some(from) => Spliit.Day.month_of(from),
+      None => first.month,
+    }
+    let end = match of.range.to {
+      Some(to) => Spliit.Day.month_of(to),
+      None => Int.max(last.month, Spliit.Day.month_of(today)),
+    }
+    let groups = Array.group_by(of.cells, fn(c) => c.month)
+    let columns = Array.map(
+      months_from(start, to: end),
+      fn(m) => match Array.find(groups, fn(g) => g.0 == m) {
+        Some(found) => {
+          let known = sums(found.1, key: kind, amount: fn(c) => c.spent)
+          Column { month: m, spent: total_of(Array.map(found.1, fn(c) => c.spent)), parts: Array.filter(Array.map(kinds, fn(k) => Sum { key: k.key, amount: amount_at(known, key: k.key) }), fn(s) => s.amount > 0) }
+        },
+        None => Column { month: m, spent: 0, parts: [] },
+      },
+    )
+    Chart { columns: columns, kinds: kinds, most: Array.fold(columns, init: 0, step: fn(most, c) => Int.max(most, c.spent)) }
+  },
+  (None, None) | (None, Some(_)) | (Some(_), None) => Chart { columns: [], kinds: [], most: 0 },
+}
+
+-- The expenses behind one line of the page.
+pub type Pick =
+  | InCategory(Int)
+  | InMonth(Int)
+
+pub struct Item {
+  id: Text,
+  title: Text,
+  amount: Int,
+  day: Spliit.Day.Day,
+}
+
+pub fn items(
+  _ expenses: Array(Spliit.Group.Expense),
+  range: Range,
+  pick: Pick,
+) -> Array(Item)
+= Array.map(
+  Array.filter(
+    counted(expenses, range: range),
+    fn(e) => match pick {
+      Pick.InCategory(category) => e.category == category,
+      Pick.InMonth(month) => Spliit.Day.month_of(e.day) == month,
+    },
+  ),
+  fn(e) => Item { id: e.id, title: e.title, amount: e.amount, day: e.day },
+)
+
+-- Tests --------------------------------------------------------------------------------------------------------------
+fn spent_on(
+  _ iso: Text,
+  amount: Int,
+  category: Int,
+  paid_by: Text,
+) -> Spliit.Group.Expense
+= Spliit.Group.Expense { id: iso, title: iso, category: category, amount: amount, day: Option.with_default(Spliit.Day.parse(iso), default: 0), paid_by: paid_by, paid_for: [Spliit.Split.Share { participant: "a", shares: 1 }, Spliit.Split.Share { participant: "b", shares: 1 }], mode: Spliit.Split.SplitMode.Evenly, is_reimbursement: false, documents: 0, original: None, notes: "", repeat: Spliit.Group.Repeat.Once }
+
+fn some_expenses() -> Array(Spliit.Group.Expense)
+= [spent_on("2026-03-05", amount: 3_000, category: 8, paid_by: "a"), spent_on("2026-01-20", amount: -500, category: 9, paid_by: "b"), spent_on("2026-01-10", amount: 1_000, category: 9, paid_by: "b"), Spliit.Group.Expense { ..spent_on("2025-06-01", amount: 9_000, category: 1, paid_by: "a"), is_reimbursement: true }]
+
+test "the figures of a group" = {
+  let all = figures(some_expenses(), range: always, repeating: [])
+  all.count == 3 && all.total == 3_500 && average(all) == 1_167 && all.largest == Some(Largest { title: "2026-03-05", amount: 3_000 }) && all.people == [Person { participant: "a", paid: 3_000, count: 1, share: 1_750 }, Person { participant: "b", paid: 500, count: 2, share: 1_750 }] && Array.map(by_month(all), fn(s) => s.amount) == [500, 0, 3_000] && by_category(all) == [Sum { key: 8, amount: 3_000 }, Sum { key: 9, amount: 500 }]
+}
+
+test "a period leaves out the rest" = {
+  let look = Look { ..first_look, period: Period.Custom, from: "2026-02-01", to: "2026-01-01" }
+  let some = figures(some_expenses(), range: range_of(look, today: 0), repeating: [])
+  some.total == 500 && some.first == Spliit.Day.parse("2026-01-10") && some.last == Spliit.Day.parse("2026-01-20") && Array.len(items(some_expenses(), range: some.range, pick: Pick.InCategory(9))) == 2
+}
+
+fn iso_range(
+  _ period: Period,
+) -> (Text, Text)
+= {
+  let range = range_of(Look { ..first_look, period: period }, today: Option.with_default(Spliit.Day.parse("2026-03-15"), default: 0))
+  (Option.with_default(Option.map(range.from, f: fn(d) => Spliit.Day.iso(d)), default: ""), Option.with_default(Option.map(range.to, f: fn(d) => Spliit.Day.iso(d)), default: ""))
+}
+
+test "the ranges" = Array.map(periods, fn(p) => iso_range(p)) == [("", ""), ("2026-03-01", "2026-03-15"), ("2026-02-14", "2026-03-15"), ("2026-01-01", "2026-03-15"), ("", "")]
+
+test "the chart counts no income, and ends today" = {
+  let drawn = chart(figures(some_expenses(), range: always, repeating: []), is_detailed: false, today: Option.with_default(Spliit.Day.parse("2026-04-02"), default: 0))
+  Array.map(drawn.columns, fn(c) => c.spent) == [1_000, 0, 3_000, 0] && drawn.most == 3_000 && drawn.kinds == [Sum { key: 2, amount: 4_000 }]
+}
+
+test "estimates" = {
+  let all = [Repeating { repeat: Spliit.Group.Repeat.Weekly, count: 1, total: 1_000 }, Repeating { repeat: Spliit.Group.Repeat.Yearly, count: 1, total: 12_000 }]
+  per_month(all) == 5_348 && per_year(all) == 64_179
+}

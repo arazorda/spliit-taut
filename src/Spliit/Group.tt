@@ -8,6 +8,7 @@ import Core.Text
 import Spliit.CurrencyList
 import Spliit.Day
 import Spliit.Money
+import Spliit.Rate
 import Spliit.Split
 
 pub struct Participant {
@@ -22,7 +23,7 @@ pub type Repeat =
   | Monthly
   | Yearly
 
--- What was paid in another currency, and what one unit of it was worth, as a decimal number.
+-- What was paid in another currency, and what one unit of it was worth, as a decimal number, or "" when nobody knows.
 pub struct Original {
   amount: Int,
   currency: Text,
@@ -134,6 +135,7 @@ pub struct ExpenseInput {
   paid_for: Array(Spliit.Split.Share),
   mode: Spliit.Split.SplitMode,
   is_reimbursement: Bool,
+  original: Option(Original),
   notes: Text,
   repeat: Repeat,
 }
@@ -264,6 +266,14 @@ pub fn faults(
 
 test "names" = faults(GroupInput { name: "T", information: "", symbol: "$", currency_code: "USD", participants: Array.map(["Ann", "Ann", ""], fn(name) => Participant { id: "", name: name }) }) == [Fault { place: Place.Name, problem: Problem.NameShort }, Fault { place: Place.Participant(1), problem: Problem.NameTaken }, Fault { place: Place.Participant(2), problem: Problem.NameShort }]
 
+fn is_original(
+  _ original: Option(Original),
+) -> Bool
+= match original {
+  None => true,
+  Some(o) => o.amount != 0 && o.amount >= -1_000_000_000 && o.amount <= 1_000_000_000 && Array.any(Spliit.CurrencyList.all, fn(c) => c.code == o.currency) && (Text.is_empty(o.rate) || Spliit.Rate.is_rate(o.rate)),
+}
+
 -- The rules of the original for an expense. Whether the participants belong to the group is for the database to say.
 pub fn is_valid(
   _ input: ExpenseInput,
@@ -272,7 +282,7 @@ pub fn is_valid(
   let shares = Array.fold(input.paid_for, init: 0, step: fn(sum, s) => sum + s.shares)
   let count = Array.len(input.paid_for)
   let title = Text.utf16_len(input.title)
-  title >= 2 && title <= 200 && Text.utf16_len(input.notes) <= 5_000 && Spliit.Money.Minor.to_int(input.amount) != 0 && count >= 1 && count <= 100 && Text.scalar_count(input.id) >= 1 && Text.scalar_count(input.id) <= 64 && Array.all(input.paid_for, fn(s) => s.shares != 0 && s.shares >= -1_000_000_000 && s.shares <= 1_000_000_000) && (match input.mode {
+  is_original(input.original) && title >= 2 && title <= 200 && Text.utf16_len(input.notes) <= 5_000 && Spliit.Money.Minor.to_int(input.amount) != 0 && count >= 1 && count <= 100 && Text.scalar_count(input.id) >= 1 && Text.scalar_count(input.id) <= 64 && Array.all(input.paid_for, fn(s) => s.shares != 0 && s.shares >= -1_000_000_000 && s.shares <= 1_000_000_000) && (match input.mode {
     Spliit.Split.SplitMode.Evenly | Spliit.Split.SplitMode.ByShares => true,
     Spliit.Split.SplitMode.ByPercentage => shares == 10_000,
     Spliit.Split.SplitMode.ByAmount => shares == Spliit.Money.Minor.to_int(input.amount),

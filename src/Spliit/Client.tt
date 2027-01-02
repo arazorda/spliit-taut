@@ -10,10 +10,13 @@ import Spliit.Api
 import Spliit.Group
 import Spliit.Id
 import Spliit.Machine
+import Spliit.Rate
 import Spliit.Routes
+import Spliit.Stats
 import Spliit.View
 import Std.Clock
 import Std.Host.Client
+import Std.Host.ClientHttp
 import Std.Http
 import Std.Router
 import Std.Storage
@@ -236,11 +239,39 @@ fn perform(
   },
 }
 
+@derive(Schema)
+struct RateRow {
+  date: Text,
+  quote: Text,
+  rate: Float64,
+}
+
+-- Asks the service of the original. Its answers stay in the cache of the browser for a day.
+fn ask_rate(
+  ask: Spliit.Machine.Ask,
+) -> Spliit.Machine.Answer
+  uses { Std.Http.HttpClient, Async }
+= {
+  let url = "https://api.frankfurter.dev/v2/rates?date=" ++ ask.day ++ "&base=" ++ ask.base ++ "&quotes=" ++ ask.quote
+  let none: Option(Never) = None
+  match Std.Http.get(url: url, headers: [], timeout_ms: 10_000, decode: Array.schema(RateRow.schema), status_err: fn(_code) => none).await {
+    Ok(rows) => match Array.find(rows, fn(r) => r.quote == ask.quote) {
+      Some(found) => match Spliit.Rate.of_float(found.rate) {
+        Some(rate) => Spliit.Machine.Answer.Worth { day: found.date, rate: rate },
+        None => Spliit.Machine.Answer.NoRate,
+      },
+      None => Spliit.Machine.Answer.NoRate,
+    },
+    Fail(_why) => Spliit.Machine.Answer.NoAnswer,
+  }
+}
+
 fn load(
   need: Spliit.Machine.Need,
 ) -> Spliit.Machine.ServerMsg
-  uses { Async }
+  uses { Host, Async }
 = match need {
+  Spliit.Machine.Need.Rate { ask, .. } => Spliit.Machine.ServerMsg.RateLoaded(Spliit.Machine.Quote { ask: ask, answer: with_layer(Std.Host.ClientHttp.LiveHttp, fn() => ask_rate(ask: ask).await).await }),
   Spliit.Machine.Need.Page { id, expense, .. } => try {
     Spliit.Machine.ServerMsg.Loaded { id: id, page: Spliit.Api.group_page(id: id, expense: expense).await? }
   } catch {
@@ -260,6 +291,16 @@ fn load(
     Spliit.Machine.ServerMsg.LogLoaded { id: id, offset: offset, log: Spliit.Api.activities(group: id, offset: offset).await? }
   } catch {
     Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => Spliit.Machine.ServerMsg.AsideFailed,
+  },
+  Spliit.Machine.Need.Figures { id, range, .. } => try {
+    Spliit.Machine.ServerMsg.FiguresLoaded { id: id, figures: Spliit.Api.group_figures(group: id, range: range).await? }
+  } catch {
+    Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => Spliit.Machine.ServerMsg.AsideFailed,
+  },
+  Spliit.Machine.Need.Items { id, range, pick, .. } => try {
+    Spliit.Machine.ServerMsg.ItemsLoaded { id: id, pick: pick, items: Spliit.Api.picked_expenses(group: id, range: range, pick: pick).await? }
+  } catch {
+    Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => Spliit.Machine.ServerMsg.PartFailed,
   },
 }
 
@@ -301,8 +342,9 @@ fn on_defect(
 ) -> Spliit.Machine.ServerMsg
 = match need {
   Some(Spliit.Machine.Need.Page { id, .. }) => Spliit.Machine.ServerMsg.LoadFailed(id),
-  Some(Spliit.Machine.Need.Part { .. }) => Spliit.Machine.ServerMsg.PartFailed,
-  Some(Spliit.Machine.Need.Cards { .. }) | Some(Spliit.Machine.Need.Entries { .. }) => Spliit.Machine.ServerMsg.AsideFailed,
+  Some(Spliit.Machine.Need.Part { .. }) | Some(Spliit.Machine.Need.Items { .. }) => Spliit.Machine.ServerMsg.PartFailed,
+  Some(Spliit.Machine.Need.Cards { .. }) | Some(Spliit.Machine.Need.Entries { .. }) | Some(Spliit.Machine.Need.Figures { .. }) => Spliit.Machine.ServerMsg.AsideFailed,
+  Some(Spliit.Machine.Need.Rate { ask, .. }) => Spliit.Machine.ServerMsg.RateLoaded(Spliit.Machine.Quote { ask: ask, answer: Spliit.Machine.Answer.NoAnswer }),
   None => Spliit.Machine.ServerMsg.SendFailed,
 }
 

@@ -10,6 +10,7 @@ import Spliit.Category
 import Spliit.CurrencyList
 import Spliit.Group
 import Spliit.Money
+import Spliit.Stats
 import Spliit.Words
 
 pub type Which =
@@ -20,6 +21,8 @@ pub type Which =
   | PaidBy
   | Repeat
   | Mode
+  | StatsPeriod
+  | StatsGrouping
 
 pub struct Choice {
   value: Text,
@@ -101,6 +104,28 @@ pub fn modes(
   let w = t.expense_form.split_mode_field
   [plain(value: "EVENLY", label: w.evenly), plain(value: "BY_SHARES", label: w.by_shares), plain(value: "BY_PERCENTAGE", label: w.by_percentage), plain(value: "BY_AMOUNT", label: w.by_amount)]
 }
+
+pub fn periods(
+  t: Spliit.Words.Words,
+) -> Array(Choice)
+= Array.map(
+  Spliit.Stats.periods,
+  fn(p) => plain(
+    value: Spliit.Stats.period_key(p),
+    label: match p {
+      Spliit.Stats.Period.All => t.stats.range.all,
+      Spliit.Stats.Period.ThisMonth => t.stats.range.this_month,
+      Spliit.Stats.Period.LastThirty => t.stats.range.last30,
+      Spliit.Stats.Period.ThisYear => t.stats.range.this_year,
+      Spliit.Stats.Period.Custom => t.stats.range.custom,
+    },
+  ),
+)
+
+pub fn groupings(
+  t: Spliit.Words.Words,
+) -> Array(Choice)
+= [plain(value: "categoryGroup", label: t.stats.monthly_spending.grouping_options.category_group), plain(value: "category", label: t.stats.monthly_spending.grouping_options.category)]
 
 pub fn has_search(
   _ which: Which,

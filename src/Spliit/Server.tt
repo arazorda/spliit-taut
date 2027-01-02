@@ -12,6 +12,7 @@ import Spliit.Id
 import Spliit.Machine
 import Spliit.Routes
 import Spliit.Sheet
+import Spliit.Stats
 import Spliit.Store
 import Spliit.Tables
 import Std.Clock
@@ -189,6 +190,31 @@ pub remote fn activities(
   on_db(body: fn() => Spliit.Store.activities(group_id: group, offset: offset).await?).await?
 }
 
+fn figures_in(
+  group: Text,
+  range: Spliit.Stats.Range,
+) -> Spliit.Stats.Figures
+  fails Spliit.Api.Refused
+  uses { Host, Async }
+= on_db(body: fn() => Spliit.Stats.figures(Spliit.Store.spending(group_id: group, range: range).await?, range: range, repeating: Spliit.Store.repeating(group_id: group).await?)).await?
+
+pub remote fn group_figures(
+  group: Text,
+  range: Spliit.Stats.Range,
+) -> Spliit.Stats.Figures
+  fails { Spliit.Api.Refused }
+  uses { Async, Host }
+= figures_in(group: group, range: range).await?
+
+pub remote fn picked_expenses(
+  group: Text,
+  range: Spliit.Stats.Range,
+  pick: Spliit.Stats.Pick,
+) -> Array(Spliit.Stats.Item)
+  fails { Spliit.Api.Refused }
+  uses { Async, Host }
+= on_db(body: fn() => Spliit.Stats.items(Spliit.Store.spending(group_id: group, range: range).await?, range: range, pick: pick)).await?
+
 pub remote fn create_group(
   input: Spliit.Group.GroupInput,
 ) -> Spliit.Group.Page
@@ -328,6 +354,19 @@ fn log_for(
   None
 }
 
+-- The figures, when the page opens on them and its first part of the expenses is not enough to make them.
+fn figures_for(
+  route: Spliit.Routes.Route,
+  page: Spliit.Group.Page,
+) -> Option(Spliit.Stats.Figures)
+  fails Spliit.Api.Refused
+  uses { Host, Async }
+= if Spliit.Routes.is_stats(route) && !Spliit.Stats.is_local(page) {
+  Some(figures_in(group: page.group.id, range: Spliit.Stats.always).await?)
+} else {
+  None
+}
+
 pub export fn site_page(
   request: Std.HttpServer.PageRequest,
 ) -> Std.HttpServer.AppPage(Spliit.Machine.Start)
@@ -335,7 +374,7 @@ pub export fn site_page(
 = {
   let query = Array.map(request.query, fn(field) => (field.name, field.value))
   let route = Option.with_default(Spliit.Routes.parse(url: Std.Ui.Router.UrlPath { path: request.path, query: query, hash: "" }), default: Spliit.Routes.Route.Missing(request.path))
-  let start = Spliit.Machine.Start { route: route, today: today(), page: None, log: None, is_broken: false }
+  let start = Spliit.Machine.Start { route: route, today: today(), page: None, log: None, figures: None, is_broken: false }
   match Spliit.Routes.group_id(route) {
     None => match route {
       Spliit.Routes.Route.Missing(_) => Std.HttpServer.AppPage.Missing(start),
@@ -343,7 +382,7 @@ pub export fn site_page(
     },
     Some(id) => try {
       match current(id: id, expense: Spliit.Routes.expense_id(route)).await? {
-        Some(page) => Std.HttpServer.AppPage.Show(Spliit.Machine.Start { ..start, page: Some(page), log: log_for(route: route, id: id).await? }),
+        Some(page) => Std.HttpServer.AppPage.Show(Spliit.Machine.Start { ..start, page: Some(page), log: log_for(route: route, id: id).await?, figures: figures_for(route: route, page: page).await? }),
         None => Std.HttpServer.AppPage.Missing(start),
       }
     } catch {

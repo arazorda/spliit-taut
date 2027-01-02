@@ -164,6 +164,10 @@
   border-radius: 9999px;
   background: currentcolor;
 }
+/* A row that is scrolled to its end when it opens. */
+.from-end {
+  direction: rtl;
+}
 /* On a phone, a dialog comes from the bottom. */
 @media (width < 48rem) {
   .modal {

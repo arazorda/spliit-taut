@@ -22,6 +22,9 @@ pub let ghost: ClassList = ClassList.of("inline-flex items-center justify-center
 
 pub let link_look: ClassList = ClassList.of("inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 text-primary underline-offset-4 hover:underline h-10 px-4 py-2")
 
+-- A link inside a line of text.
+pub let small_link: ClassList = ClassList.of("inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 text-primary underline-offset-4 hover:underline px-4 h-auto py-0")
+
 pub let field_look: ClassList = ClassList.of("flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 text-base")
 
 pub let area_look: ClassList = ClassList.of("flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 text-base")
@@ -84,7 +87,8 @@ pub view tick(
   id: Text,
   is_on: Bool,
   on_tick: m,
-) -> View(m) content { Flow, Phrasing, Interactive, Embedded } = {
+  look: ClassList,
+) -> View(m) content { Phrasing, Interactive, Embedded } = {
   button(
     kind: Button,
     id: id,
@@ -99,7 +103,7 @@ pub view tick(
     } else {
       "unchecked"
     },
-    class: "peer h-4 w-4 shrink-0 rounded-sm border border-primary ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground",
+    class: ClassList.join(ClassList.of("peer shrink-0 rounded-sm border border-primary ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground"), look),
     on_click: on_tick,
   ) {
     if is_on {
@@ -153,13 +157,19 @@ pub fn label_of(
   Option.map(Array.find(Spliit.Machine.choices(state, which: which), fn(c) => c.value == value), f: fn(c) => c.label)
 }
 
--- A field that opens a short list: who paid, how to split.
+pub let wide: ClassList = ClassList.of("h-10 w-full")
+
+pub let small_tick: ClassList = ClassList.of("h-4 w-4")
+
+-- A field that opens a short list: who paid, how to split. `name` is for a field without a label, or "".
 pub view short_list(
   state: Spliit.Machine.State,
   which: Spliit.Picker.Which,
   field: Text,
   test_id: Text,
   placeholder: Text,
+  look: ClassList,
+  name: Text,
 ) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive, Embedded } = {
   div(class: "relative") {
     button(
@@ -181,13 +191,14 @@ pub view short_list(
         },
         None => "",
       },
+      aria_label: name,
       data_testid: test_id,
       data_prevent_keys: if is_open(state, which: which) {
         "ArrowDown ArrowUp Home End Enter Space Escape"
       } else {
         "ArrowDown ArrowUp"
       },
-      class: "flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 [&>span]:line-clamp-1",
+      class: ClassList.join(ClassList.of("flex items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 [&>span]:line-clamp-1"), look),
       on_click: Spliit.Machine.UiMsg.Opened(which),
       on_keydown: fn(key) => Spliit.Machine.UiMsg.Pressed { which: which, key: key },
     ) {
@@ -289,7 +300,7 @@ fn flag_url(
   code: Text,
 ) -> Url
 = Url.parse(
-  "/flags/" ++ (if Text.is_empty(code) {
+  "/flags/" ++ (if Text.is_empty(code) || Text.starts_with(code, "X") {
     "un"
   } else {
     Text.to_lower_ascii(Text.from_scalars(Array.take(Text.scalars(code), 2)))

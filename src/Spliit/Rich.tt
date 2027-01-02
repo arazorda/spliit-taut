@@ -3,8 +3,10 @@ module Spliit.Rich
 realm shared
 
 import Core.Array
+import Core.Int
 import Core.Option
 import Core.Text
+import TautIntl.Show
 
 -- `tag` is "" for plain text.
 pub struct Piece {
@@ -51,6 +53,34 @@ pub fn told(
   values: Array((Text, Text)),
 ) -> Array(Piece)
 = Array.map(pieces(template), fn(p) => Piece { ..p, body: Array.fold(values, init: p.body, step: fn(acc, v) => fill(acc, name: v.0, value: v.1)) })
+
+fn form(
+  _ template: Text,
+  name: Text,
+) -> Option(Text)
+= match Text.split_once(template, " " ++ name ++ " {") {
+  Some((_before, after)) => Array.first(Text.split(after, "}")),
+  None => None,
+}
+
+-- "{count, plural, one {# day} other {# days}}" with the form of the word that goes with the number.
+pub fn counted(
+  _ template: Text,
+  count: Int,
+  locale: Text,
+) -> Text
+= {
+  let fitting = match form(template, name: TautIntl.Show.plural(locale: locale, n: count)) {
+    Some(found) => found,
+    None => Option.with_default(form(template, name: "other"), default: template),
+  }
+  Text.replace_all(fitting, "#", Int.to_text(count))
+}
+
+test "one and more" = {
+  let days = "{count, plural, one {# day} other {# days}}"
+  counted(days, count: 1, locale: "en-US") == "1 day" && counted(days, count: 2, locale: "en-US") == "2 days" && counted(days, count: 5, locale: "pl") == "5 days"
+}
 
 test "a sign in a value" = told("<em>{expense}</em> by", values: [("expense", "a <b")]) == [Piece { at: 1, tag: "em", body: "a <b" }, Piece { at: 2, tag: "", body: " by" }]
 

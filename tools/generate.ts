@@ -52,6 +52,9 @@ write("Words", `${made("Words")}\n${structs.join("\n\n")}\n\npub let english: Wo
 const migrations = ["20240108194443_add_categories", "20250308000000_add_category_donation"].map((m) => read(`prisma/migrations/${m}/migration.sql`)).join("\n");
 const categories = [...migrations.matchAll(/VALUES \((\d+), '([^']+)', '([^']+)'\)/g)].map((m) => ({ id: Number(m[1]), grouping: m[2], name: m[3] }));
 const iconSource = read("src/app/groups/[groupId]/expenses/category-icon.tsx");
+// One icon for each group of categories, as in the monthly chart.
+const groupSource = read("src/app/groups/[groupId]/stats/monthly-spending/category-utils.tsx");
+const groupIconOf = new Map([...groupSource.matchAll(/case '([^']+)':\s*return <(\w+)/g)].map((m) => [m[1], m[2]]));
 const iconOf = new Map([...iconSource.matchAll(/case '([^']+)':\s*return (\w+)/g)].map((m) => [m[1], m[2]]));
 const groupings = [...new Set(categories.map((c) => c.grouping))];
 const categoryText = (c: { grouping: string; name: string }) => `t.categories.${field(c.grouping)}.${field(c.name)}`;
@@ -80,6 +83,12 @@ ${groupings.map((g, i) => `  ${i} => t.categories.${field(g)}.heading,`).slice(1
   _ => t.categories.${field(groupings[0])}.heading,
 }
 
+pub fn grouping_icon(_ grouping: Int) -> Spliit.Icon.Icon
+= match grouping {
+${groupings.map((g, i) => `  ${i} => Spliit.Icon.Icon.${groupIconOf.get(g) ?? "Banknote"},`).slice(1).join("\n")}
+  _ => Spliit.Icon.Icon.Banknote,
+}
+
 pub fn name(_ id: Int, t: Spliit.Words.Words) -> Text
 = match id {
 ${categories.slice(1).map((c) => `  ${c.id} => ${categoryText(c)},`).join("\n")}
@@ -96,7 +105,7 @@ ${categories.slice(1).map((c) => `  ${c.id} => Spliit.Icon.Icon.${iconOf.get(`${
 
 // --- Icons -------------------------------------------------------------------------------------------------------
 
-const LUCIDE = ["Pencil", "Calendar", "Users", "Link", "Receipt", "Scale", "Info", "BarChart3", "Activity", "Settings", "Share", "Plus", "Download", "Search", "XCircle", "ChevronRight", "ChevronDown", "ChevronUp", "Check", "Save", "Trash2", "Loader2", "Copy", "Star", "Archive", "Link2", "QrCode", "X", "MoreHorizontal", "FileDown", "FileJson"];
+const LUCIDE = ["Pencil", "Calendar", "Users", "Link", "Receipt", "Scale", "Info", "BarChart3", "Activity", "Settings", "Share", "Plus", "Download", "Search", "XCircle", "ChevronRight", "ChevronDown", "ChevronUp", "Check", "Save", "Trash2", "Loader2", "Copy", "Star", "Archive", "Link2", "QrCode", "X", "MoreHorizontal", "FileDown", "FileJson", "ChartBarStacked", "ChartColumnStacked", "FerrisWheel", "Utensils", "Home", "HandHelping", "Bus", "PlugZap"];
 const RADIX = ["StarFilledIcon", "SunIcon", "MoonIcon", "GitHubLogoIcon"];
 const names = [...new Set([...LUCIDE, ...iconOf.values()])].sort();
 const radixSource = read("node_modules/@radix-ui/react-icons/dist/react-icons.esm.js");
