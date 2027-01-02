@@ -4,6 +4,9 @@ import { group as rows, sql } from "./group";
 // The app must run with ENABLE_GROUP_DELETION=true and this CRON_SECRET.
 const secret = process.env.CRON_SECRET ?? "test-secret";
 
+// The cleanup takes every group that is due, so two tests must not run it at once.
+test.describe.configure({ mode: "default" });
+
 test("a group is deleted, restored, deleted again and removed for good", async ({ page, request }) => {
   const { id, alice } = rows(2);
   await page.addInitScript(([key, who]) => localStorage.setItem(key!, who!), [`${id}-activeUser`, alice]);
