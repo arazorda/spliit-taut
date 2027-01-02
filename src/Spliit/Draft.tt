@@ -1,0 +1,516 @@
+-- The form for an expense: what is typed so far, what is wrong with it, and what it sends.
+module Spliit.Draft
+realm shared
+
+import Core.Array
+import Core.Int
+import Core.Option
+import Core.Text
+import Spliit.Day
+import Spliit.Group
+import Spliit.Money
+import Spliit.Routes
+import Spliit.Split
+import TautIntl.Show
+
+-- With amounts, a typed one stays as it is, and the others share what is left. A `Cleared` field shows its part as a hint.
+pub type Touch =
+  | Untouched
+  | Typed
+  | Cleared
+
+pub struct Row {
+  participant: Text,
+  name: Text,
+  is_on: Bool,
+  raw: Text,
+  touch: Touch,
+}
+
+pub struct Draft {
+  title: Text,
+  day: Text,
+  category: Int,
+  amount: Text,
+  paid_by: Text,
+  is_reimbursement: Bool,
+  notes: Text,
+  repeat: Spliit.Group.Repeat,
+  rows: Array(Row),
+  mode: Spliit.Split.SplitMode,
+  is_advanced: Bool,
+  is_default: Bool,
+  is_checked: Bool,
+  is_split_checked: Bool,
+}
+
+pub type Problem =
+  | TitleShort
+  | TitleLong
+  | NoDay
+  | NoNumber
+  | AmountZero
+  | AmountBig
+  | NoPayer
+  | NobodyPaidFor
+  | NoShares
+  | PercentageSum
+  | AmountSum
+  | NotesLong
+
+pub type Place =
+  | Title
+  | Day
+  | Amount
+  | PaidBy
+  | PaidFor
+  | Notes
+
+pub struct Fault {
+  place: Place,
+  problem: Problem,
+}
+
+fn row(
+  p: Spliit.Group.Participant,
+  is_on: Bool,
+) -> Row
+= Row { participant: p.id, name: p.name, is_on: is_on, raw: "1", touch: Touch.Untouched }
+
+-- An empty form, or the repayment of a "Mark as paid" link. `reimbursement` is the title of the latter.
+pub fn start(
+  group: Spliit.Group.Group,
+  prefill: Option(Spliit.Routes.Prefill),
+  today: Spliit.Day.Day,
+  paid_by: Text,
+  reimbursement: Text,
+) -> Draft
+= {
+  let empty = Draft { title: "", day: Spliit.Day.iso(today), category: 0, amount: "0", paid_by: paid_by, is_reimbursement: false, notes: "", repeat: Spliit.Group.Repeat.Once, rows: Array.map(group.participants, fn(p) => row(p: p, is_on: true)), mode: Spliit.Split.SplitMode.Evenly, is_advanced: false, is_default: false, is_checked: false, is_split_checked: false }
+  match prefill {
+    None => empty,
+    Some(p) => {
+      let digits = Spliit.Group.currency(code: group.currency_code, symbol: group.symbol).digits
+      let minor = Option.with_default(Int.parse(p.amount), default: 0)
+      Draft { ..empty, title: reimbursement, category: 1, amount: Spliit.Money.plain(Int.clamp(minor, low: -1_000_000_000, high: 1_000_000_000), digits: digits), paid_by: p.from, is_reimbursement: true, rows: Array.map(group.participants, fn(x) => row(p: x, is_on: x.id == p.to)) }
+    },
+  }
+}
+
+-- What one share looks like in its field.
+fn raw_of(
+  share: Spliit.Split.Share,
+  mode: Spliit.Split.SplitMode,
+  digits: TautIntl.Show.Digits,
+) -> Text
+= match mode {
+  Spliit.Split.SplitMode.Evenly => "1",
+  Spliit.Split.SplitMode.ByShares | Spliit.Split.SplitMode.ByPercentage => Spliit.Money.plain(share.shares, digits: 2),
+  Spliit.Split.SplitMode.ByAmount => Spliit.Money.plain(share.shares, digits: digits),
+}
+
+-- The form for an expense that is there already.
+pub fn of_expense(
+  _ expense: Spliit.Group.Expense,
+  group: Spliit.Group.Group,
+) -> Draft
+= {
+  let digits = Spliit.Group.currency(code: group.currency_code, symbol: group.symbol).digits
+  let rows = Array.map(
+    group.participants,
+    fn(p) => match Array.find(expense.paid_for, fn(s) => s.participant == p.id) {
+      Some(share) => Row { participant: p.id, name: p.name, is_on: true, raw: raw_of(share: share, mode: expense.mode, digits: digits), touch: Touch.Typed },
+      None => row(p: p, is_on: false),
+    },
+  )
+  Draft { title: expense.title, day: Spliit.Day.iso(expense.day), category: expense.category, amount: Spliit.Money.plain(expense.amount, digits: digits), paid_by: expense.paid_by, is_reimbursement: expense.is_reimbursement, notes: expense.notes, repeat: expense.repeat, rows: rows, mode: expense.mode, is_advanced: expense.mode != Spliit.Split.SplitMode.Evenly, is_default: false, is_checked: false, is_split_checked: false }
+}
+
+pub fn is_income(
+  _ draft: Draft,
+) -> Bool
+= Text.starts_with(draft.amount, "-") && draft.amount != "-" && draft.amount != "-0"
+
+pub fn chosen(
+  _ draft: Draft,
+) -> Array(Row)
+= Array.filter(draft.rows, fn(r) => r.is_on)
+
+-- With amounts: gives the rows that nobody typed into an equal part of what is left.
+fn shared_out(
+  draft: Draft,
+  digits: TautIntl.Show.Digits,
+) -> Draft
+= if draft.mode == Spliit.Split.SplitMode.ByAmount {
+  let on = chosen(draft)
+  let typed = Array.fold(
+    on,
+    init: 0,
+    step: fn(sum, r) => if r.touch == Touch.Typed {
+      sum + minor_of(r.raw, digits: digits)
+    } else {
+      sum
+    },
+  )
+  let open = Array.filter(on, fn(r) => r.touch != Touch.Typed)
+  let parts = Spliit.Split.apportion(amount: minor_of(draft.amount, digits: digits) - typed, weights: Array.map(open, fn(_r) => 1), offset: 0)
+  let filled = Array.fold(
+    draft.rows,
+    init: (0, no_rows),
+    step: fn(acc, r) => if r.is_on && r.touch != Touch.Typed {
+      (acc.0 + 1, Array.push(acc.1, value: Row { ..r, raw: Spliit.Money.fixed(Option.with_default(Array.first(Array.drop(parts, acc.0)), default: 0), digits: digits) }))
+    } else {
+      (acc.0, Array.push(acc.1, value: r))
+    },
+  )
+  Draft { ..draft, rows: filled.1 }
+} else {
+  draft
+}
+
+let no_rows: Array(Row) = []
+
+pub fn minor_of(
+  _ raw: Text,
+  digits: TautIntl.Show.Digits,
+) -> Int
+= match Spliit.Money.parse(raw, digits: digits) {
+  Some(minor) => Spliit.Money.Minor.to_int(minor),
+  None => 0,
+}
+
+fn untouched(
+  rows: Array(Row),
+) -> Array(Row)
+= Array.map(rows, fn(r) => Row { ..r, touch: Touch.Untouched })
+
+pub fn with_amount(
+  _ draft: Draft,
+  raw: Text,
+  digits: TautIntl.Show.Digits,
+) -> Draft
+= {
+  let next = Draft { ..draft, amount: Spliit.Money.clean(raw, digits: Some(digits)), rows: untouched(rows: draft.rows) }
+  shared_out(draft: Draft { ..next, is_reimbursement: next.is_reimbursement && !is_income(next) }, digits: digits)
+}
+
+pub fn with_mode(
+  _ draft: Draft,
+  mode: Spliit.Split.SplitMode,
+  digits: TautIntl.Show.Digits,
+) -> Draft
+= shared_out(draft: Draft { ..draft, mode: mode, rows: untouched(rows: draft.rows), is_split_checked: true }, digits: digits)
+
+pub fn with_row(
+  _ draft: Draft,
+  participant: Text,
+  is_on: Bool,
+  digits: TautIntl.Show.Digits,
+) -> Draft
+= shared_out(
+  draft: Draft {
+    ..draft,
+    is_split_checked: true,
+    rows: Array.map(
+      draft.rows,
+      fn(r) => if r.participant == participant {
+        Row { ..r, is_on: is_on, raw: "1", touch: Touch.Untouched }
+      } else {
+        r
+      },
+    ),
+  },
+  digits: digits,
+)
+
+pub fn with_all(
+  _ draft: Draft,
+  is_on: Bool,
+  digits: TautIntl.Show.Digits,
+) -> Draft
+= shared_out(
+  draft: Draft {
+    ..draft,
+    is_split_checked: true,
+    rows: Array.map(
+      draft.rows,
+      fn(r) => if r.is_on == is_on {
+        r
+      } else {
+        Row { ..r, is_on: is_on, raw: "1", touch: Touch.Untouched }
+      },
+    ),
+  },
+  digits: digits,
+)
+
+pub fn with_share(
+  _ draft: Draft,
+  participant: Text,
+  raw: Text,
+  digits: TautIntl.Show.Digits,
+) -> Draft
+= {
+  let by_amount = draft.mode == Spliit.Split.SplitMode.ByAmount
+  let value = Spliit.Money.clean(
+    raw,
+    digits: if by_amount {
+      Some(digits)
+    } else {
+      None
+    },
+  )
+  let touch = if by_amount && Text.is_empty(value) {
+    Touch.Cleared
+  } else {
+    Touch.Typed
+  }
+  shared_out(
+    draft: Draft {
+      ..draft,
+      is_split_checked: draft.is_split_checked || by_amount,
+      rows: Array.map(
+        draft.rows,
+        fn(r) => if r.participant == participant {
+          Row { ..r, raw: value, touch: touch }
+        } else {
+          r
+        },
+      ),
+    },
+    digits: digits,
+  )
+}
+
+-- What the server stores for a share: hundredths, or the smallest unit of the currency. -1 is no number.
+fn stored(
+  r: Row,
+  mode: Spliit.Split.SplitMode,
+  digits: TautIntl.Show.Digits,
+) -> Int
+= match mode {
+  Spliit.Split.SplitMode.Evenly => 100,
+  Spliit.Split.SplitMode.ByShares | Spliit.Split.SplitMode.ByPercentage => hundredths(r.raw),
+  Spliit.Split.SplitMode.ByAmount => match Spliit.Money.parse(r.raw, digits: digits) {
+    Some(minor) => Spliit.Money.Minor.to_int(minor),
+    None => 0,
+  },
+}
+
+-- "33.333" is 3333. The original rounds a third decimal as well.
+fn hundredths(
+  _ raw: Text,
+) -> Int
+= {
+  let parts = Text.split(raw, ".")
+  let whole = Array.get(parts, 0)
+  let rest = Option.with_default(Array.first(Array.drop(parts, 1)), default: "")
+  if Text.scalar_count(whole) > 7 || Text.is_empty(whole ++ rest) {
+    0
+  } else {
+    let kept = Array.take(Text.scalars(rest ++ "000"), 3)
+    match Int.parse("0" ++ whole ++ Text.from_scalars(kept)) {
+      Some(n) => (n + 5) / 10,
+      None => 0,
+    }
+  }
+}
+
+pub fn shares(
+  _ draft: Draft,
+  digits: TautIntl.Show.Digits,
+) -> Array(Spliit.Split.Share)
+= Array.map(chosen(draft), fn(r) => Spliit.Split.Share { participant: r.participant, shares: stored(r: r, mode: draft.mode, digits: digits) })
+
+pub fn total_of(
+  _ xs: Array(Spliit.Split.Share),
+) -> Int
+= Array.fold(xs, init: 0, step: fn(acc, s) => acc + s.shares)
+
+fn split_problem(
+  draft: Draft,
+  digits: TautIntl.Show.Digits,
+) -> Option(Problem)
+= {
+  let all = shares(draft, digits: digits)
+  let has_wrong = Array.any(all, fn(s) => s.shares <= 0 && (draft.mode != Spliit.Split.SplitMode.ByAmount || !is_income(draft)))
+  if Array.len(all) == 0 {
+    Some(Problem.NobodyPaidFor)
+  } else if draft.mode == Spliit.Split.SplitMode.ByPercentage && total_of(all) != 10_000 {
+    Some(Problem.PercentageSum)
+  } else if draft.mode == Spliit.Split.SplitMode.ByAmount && total_of(all) != minor_of(draft.amount, digits: digits) {
+    Some(Problem.AmountSum)
+  } else if has_wrong {
+    Some(Problem.NoShares)
+  } else {
+    None
+  }
+}
+
+fn found(
+  place: Place,
+  problem: Option(Problem),
+) -> Array(Fault)
+= match problem {
+  Some(p) => [Fault { place: place, problem: p }],
+  None => [],
+}
+
+pub fn faults(
+  _ draft: Draft,
+  digits: TautIntl.Show.Digits,
+) -> Array(Fault)
+= {
+  let title = Text.utf16_len(draft.title)
+  let size = Text.scalar_count(Array.get(Text.split(draft.amount, "."), 0))
+  [
+    found(
+      place: Place.Title,
+      problem: if title < 2 {
+        Some(Problem.TitleShort)
+      } else if title > 200 {
+        Some(Problem.TitleLong)
+      } else {
+        None
+      },
+    ),
+    found(
+      place: Place.Day,
+      problem: match Spliit.Day.parse(draft.day) {
+        Some(_day) => None,
+        None => Some(Problem.NoDay),
+      },
+    ),
+    found(
+      place: Place.Amount,
+      problem: match Spliit.Money.parse(draft.amount, digits: digits) {
+        Some(minor) => if Spliit.Money.Minor.to_int(minor) == 0 {
+          Some(Problem.AmountZero)
+        } else {
+          None
+        },
+        None => if Text.is_empty(draft.amount) {
+          Some(Problem.AmountZero)
+        } else if size > 7 {
+          Some(Problem.AmountBig)
+        } else {
+          Some(Problem.NoNumber)
+        },
+      },
+    ),
+    found(
+      place: Place.PaidBy,
+      problem: if Array.any(draft.rows, fn(r) => r.participant == draft.paid_by) {
+        None
+      } else {
+        Some(Problem.NoPayer)
+      },
+    ),
+    found(
+      place: Place.Notes,
+      problem: if Text.utf16_len(draft.notes) > 5_000 {
+        Some(Problem.NotesLong)
+      } else {
+        None
+      },
+    ),
+    found(place: Place.PaidFor, problem: split_problem(draft: draft, digits: digits)),
+  ] |> Array.flat_map(fn(x) => x)
+}
+
+-- The faults that the form shows. Before the first try to save, only those of the split.
+pub fn shown(
+  _ draft: Draft,
+  digits: TautIntl.Show.Digits,
+) -> Array(Fault)
+= if draft.is_checked {
+  faults(draft, digits: digits)
+} else if draft.is_split_checked {
+  Array.filter(faults(draft, digits: digits), fn(f) => f.place == Place.PaidFor)
+} else {
+  []
+}
+
+pub fn read(
+  _ draft: Draft,
+  id: Text,
+  digits: TautIntl.Show.Digits,
+) -> Option(Spliit.Group.ExpenseInput)
+= match (Spliit.Money.parse(draft.amount, digits: digits), Spliit.Day.parse(draft.day)) {
+  (Some(amount), Some(day)) => if Array.len(faults(draft, digits: digits)) == 0 {
+    Some(Spliit.Group.ExpenseInput { id: id, title: draft.title, category: draft.category, amount: amount, day: day, paid_by: draft.paid_by, paid_for: shares(draft, digits: digits), mode: draft.mode, is_reimbursement: draft.is_reimbursement, notes: draft.notes, repeat: draft.repeat })
+  } else {
+    None
+  },
+  (None, None) | (None, Some(_)) | (Some(_), None) => None,
+}
+
+-- What the form shows beside the name of a participant.
+pub fn preview(
+  _ draft: Draft,
+  id: Text,
+  participant: Text,
+  digits: TautIntl.Show.Digits,
+) -> Int
+= Spliit.Split.share_of(participant: participant, expense_id: id, amount: minor_of(draft.amount, digits: digits), mode: draft.mode, paid_for: shares(draft, digits: digits))
+
+fn sample() -> Draft
+= {
+  let group = Spliit.Group.Group { id: "g", name: "Trip", information: "", symbol: "$", currency_code: "USD", participants: [Spliit.Group.Participant { id: "a", name: "Ann" }, Spliit.Group.Participant { id: "b", name: "Bob" }, Spliit.Group.Participant { id: "c", name: "Cid" }] }
+  Draft { ..start(group: group, prefill: None, today: 20_000, paid_by: "a", reimbursement: ""), title: "Dinner" }
+}
+
+fn raws(
+  _ draft: Draft,
+) -> Array(Text)
+= Array.map(draft.rows, fn(r) => r.raw)
+
+fn in_amounts(
+  raw: Text,
+) -> Draft
+= with_mode(with_amount(sample(), raw: raw, digits: 2), mode: Spliit.Split.SplitMode.ByAmount, digits: 2)
+
+test "amounts fill themselves up to the cent" = raws(in_amounts(raw: "95")) == ["31.67", "31.67", "31.66"]
+
+test "a typed amount stays and the others share the rest" = raws(with_share(in_amounts(raw: "90"), participant: "b", raw: "50", digits: 2)) == ["20.00", "50", "20.00"]
+
+test "amounts that do not add up are a fault" = {
+  let one = with_share(in_amounts(raw: "90"), participant: "a", raw: "1", digits: 2)
+  let two = with_share(one, participant: "b", raw: "1", digits: 2)
+  let three = with_share(two, participant: "c", raw: "1", digits: 2)
+  Array.len(shown(two, digits: 2)) == 0 && shown(three, digits: 2) == [Fault { place: Place.PaidFor, problem: Problem.AmountSum }]
+}
+
+test "an empty form says what is missing once it is sent" = {
+  let empty = Draft { ..sample(), title: "", paid_by: "" }
+  Array.len(shown(empty, digits: 2)) == 0 && Array.map(shown(Draft { ..empty, is_checked: true }, digits: 2), fn(f) => f.problem) == [Problem.TitleShort, Problem.AmountZero, Problem.NoPayer]
+}
+
+test "what the server gets" = match read(with_amount(sample(), raw: "12,5", digits: 2), id: "e", digits: 2) {
+  Some(input) => input.amount == 1_250 && Spliit.Group.is_valid(input) && Array.map(input.paid_for, fn(s) => s.shares) == [100, 100, 100],
+  None => false,
+}
+
+test "percentages" = {
+  let halves = with_row(with_mode(with_amount(sample(), raw: "10", digits: 2), mode: Spliit.Split.SplitMode.ByPercentage, digits: 2), participant: "c", is_on: false, digits: 2)
+  let typed = with_share(with_share(halves, participant: "a", raw: "66.67", digits: 2), participant: "b", raw: "33.33", digits: 2)
+  Array.len(faults(halves, digits: 2)) == 1 && Array.len(faults(typed, digits: 2)) == 0 && preview(typed, id: "", participant: "a", digits: 2) == 667
+}
+
+test "an income is no reimbursement" = {
+  let paid = with_amount(Draft { ..sample(), is_reimbursement: true }, raw: "-5", digits: 2)
+  is_income(paid) && !paid.is_reimbursement
+}
+
+test "an expense comes back as it was sent" = {
+  let typed = with_share(with_row(in_amounts(raw: "100"), participant: "c", is_on: false, digits: 2), participant: "a", raw: "60", digits: 2)
+  let group = Spliit.Group.Group { id: "g", name: "Trip", information: "", symbol: "$", currency_code: "USD", participants: Array.map(typed.rows, fn(r) => Spliit.Group.Participant { id: r.participant, name: r.name }) }
+  match read(typed, id: "e", digits: 2) {
+    None => false,
+    Some(input) => {
+      let sent = Spliit.Group.Expense { id: "e", title: input.title, category: 0, amount: Spliit.Money.Minor.to_int(input.amount), day: input.day, paid_by: input.paid_by, paid_for: input.paid_for, mode: input.mode, is_reimbursement: false, documents: 0, original: None, notes: "", repeat: input.repeat }
+      let again = of_expense(sent, group: group)
+      raws(again) == ["60", "40", "1"] && read(again, id: "e", digits: 2) == Some(input)
+    },
+  }
+}

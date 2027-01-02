@@ -1,0 +1,135 @@
+-- The expenses of a group as a table for a spreadsheet, with the columns of the original.
+module Spliit.Sheet
+realm shared
+
+import Core.Array
+import Core.Option
+import Core.Text
+import Spliit.Category
+import Spliit.Day
+import Spliit.Group
+import Spliit.Money
+import Spliit.Split
+import Spliit.Words
+
+fn quoted(
+  _ text: Text,
+) -> Text
+= "\"" ++ Text.replace_all(text, "\"", "\"\"") ++ "\""
+
+-- A spreadsheet runs a cell that begins like this as a formula. The quote before it stops that.
+fn safe(
+  _ text: Text,
+) -> Text
+= if Array.any(["=", "+", "-", "@", "\t", "\r"], fn(sign) => Text.starts_with(text, sign)) {
+  quoted("'" ++ text)
+} else {
+  quoted(text)
+}
+
+fn mode_label(
+  _ mode: Spliit.Split.SplitMode,
+) -> Text
+= match mode {
+  Spliit.Split.SplitMode.Evenly => "Evenly",
+  Spliit.Split.SplitMode.ByShares => "Unevenly – By shares",
+  Spliit.Split.SplitMode.ByPercentage => "Unevenly – By percentage",
+  Spliit.Split.SplitMode.ByAmount => "Unevenly – By amount",
+}
+
+fn line(
+  _ e: Spliit.Group.Expense,
+  group: Spliit.Group.Group,
+  currency: Spliit.Money.Currency,
+) -> Text
+= {
+  let shares = Spliit.Split.shares_of(expense_id: e.id, amount: e.amount, mode: e.mode, paid_for: e.paid_for)
+  let original = match e.original {
+    Some(o) => [quoted(Spliit.Money.fixed(o.amount, digits: Spliit.Group.currency(code: o.currency, symbol: o.currency).digits)), quoted(o.currency), quoted(o.rate)],
+    None => ["", "", ""],
+  }
+  let people = Array.map(
+    group.participants,
+    fn(p) => {
+      let share = match Array.find(shares, fn(s) => s.participant == p.id) {
+        Some(found) => found.shares,
+        None => 0,
+      }
+      Spliit.Money.plain(
+        if e.paid_by == p.id {
+          share
+        } else {
+          0 - share
+        },
+        digits: currency.digits,
+      )
+    },
+  )
+  Text.join(
+    Array.concat(
+      Array.concat(
+        [
+          quoted(Spliit.Day.iso(e.day)),
+          safe(e.title),
+          safe(Spliit.Category.name(e.category, t: Spliit.Words.english)),
+          quoted(
+            if Text.is_empty(group.currency_code) {
+              group.symbol
+            } else {
+              group.currency_code
+            },
+          ),
+          quoted(Spliit.Money.fixed(e.amount, digits: currency.digits)),
+        ],
+        ys: original,
+      ),
+      ys: Array.concat(
+        [
+          quoted(
+            if e.is_reimbursement {
+              "Yes"
+            } else {
+              "No"
+            },
+          ),
+          quoted(mode_label(e.mode)),
+        ],
+        ys: people,
+      ),
+    ),
+    ",",
+  )
+}
+
+-- The first character tells programs that the text is UTF-8.
+pub fn csv(
+  group: Spliit.Group.Group,
+  expenses: Array(Spliit.Group.Expense),
+) -> Text
+= {
+  let currency = Spliit.Group.currency(code: group.currency_code, symbol: group.symbol)
+  let heads = Array.map(["Date", "Description", "Category", "Currency", "Cost", "Original cost", "Original currency", "Conversion rate", "Is Reimbursement", "Split mode"], fn(name) => quoted(name))
+  let first = Text.join(Array.concat(heads, ys: Array.map(group.participants, fn(p) => safe(p.name))), ",")
+  Text.from_scalars([65_279]) ++ Text.join(Array.concat([first], ys: Array.map(expenses, fn(e) => line(e, group: group, currency: currency))), "\n")
+}
+
+-- The header that makes a browser save an answer under a name. Old programs read the first name, without letters beyond ASCII.
+pub fn disposition(
+  _ name: Text,
+  encoded: Text,
+) -> Text
+= {
+  let plain = Text.from_scalars(
+    Array.map(
+      Text.scalars(name),
+      fn(c) => if c < 32 || c > 126 || c == 34 || c == 92 {
+        95
+      } else {
+        c
+      },
+    ),
+  )
+  "attachment; filename=\"" ++ plain ++ "\"; filename*=UTF-8''" ++ encoded
+}
+
+test "a formula is no formula" = safe("=1+1") == "\"'=1+1\"" && safe("a \"b\"") == "\"a \"\"b\"\"\""

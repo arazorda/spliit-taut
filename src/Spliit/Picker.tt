@@ -1,0 +1,147 @@
+-- The lists that open under a field: currencies, categories, participants and so on.
+module Spliit.Picker
+realm shared
+
+import Core.Array
+import Core.Int
+import Core.Option
+import Core.Text
+import Spliit.Category
+import Spliit.CurrencyList
+import Spliit.Group
+import Spliit.Money
+import Spliit.Words
+
+pub type Which =
+  | GroupCurrency
+  | ActiveUser
+  | ExpenseCurrency
+  | Category
+  | PaidBy
+  | Repeat
+  | Mode
+
+pub struct Choice {
+  value: Text,
+  label: Text,
+  -- The title above this choice and those after it with the same title, or "".
+  heading: Text,
+}
+
+pub struct Open {
+  which: Which,
+  search: Text,
+  highlighted: Int,
+}
+
+fn plain(
+  value: Text,
+  label: Text,
+) -> Choice
+= Choice { value: value, label: label, heading: "" }
+
+pub fn currency_label(
+  _ c: Spliit.Money.Currency,
+) -> Text
+= if Text.is_empty(c.code) {
+  c.name
+} else {
+  c.name ++ " (" ++ c.code ++ ")"
+}
+
+let common: Array(Text) = ["USD", "EUR", "JPY", "GBP", "CNY"]
+
+fn currency_choice(
+  c: Spliit.Money.Currency,
+  t: Spliit.Words.Words,
+) -> Choice
+= Choice {
+  value: c.code,
+  label: currency_label(c),
+  heading: if Array.contains(common, c.code) {
+    t.currencies.common.heading
+  } else {
+    t.currencies.other.heading
+  },
+}
+
+-- The common ones first.
+pub fn currencies(
+  t: Spliit.Words.Words,
+  custom: Text,
+) -> Array(Choice)
+= {
+  let sides = Array.partition(Spliit.CurrencyList.all, fn(c) => Array.contains(common, c.code))
+  let named = Array.map(Array.concat(sides.0, ys: sides.1), fn(c) => currency_choice(c: c, t: t))
+  Array.concat([Choice { value: "", label: custom, heading: t.currencies.custom.heading }], ys: named)
+}
+
+pub fn categories(
+  t: Spliit.Words.Words,
+) -> Array(Choice)
+= Array.map(Spliit.Category.all, fn(c) => Choice { value: Int.to_text(c.id), label: Spliit.Category.name(c.id, t: t), heading: Spliit.Category.grouping_name(c.grouping, t: t) })
+
+pub fn people(
+  _ participants: Array(Spliit.Group.Participant),
+) -> Array(Choice)
+= Array.map(participants, fn(p) => plain(value: p.id, label: p.name))
+
+pub fn repeats(
+  t: Spliit.Words.Words,
+) -> Array(Choice)
+= {
+  let w = t.expense_form.expense.recurrence_rule
+  [plain(value: "NONE", label: w.none), plain(value: "DAILY", label: w.daily), plain(value: "WEEKLY", label: w.weekly), plain(value: "MONTHLY", label: w.monthly), plain(value: "YEARLY", label: w.yearly)]
+}
+
+pub fn modes(
+  t: Spliit.Words.Words,
+) -> Array(Choice)
+= {
+  let w = t.expense_form.split_mode_field
+  [plain(value: "EVENLY", label: w.evenly), plain(value: "BY_SHARES", label: w.by_shares), plain(value: "BY_PERCENTAGE", label: w.by_percentage), plain(value: "BY_AMOUNT", label: w.by_amount)]
+}
+
+pub fn has_search(
+  _ which: Which,
+) -> Bool
+= which == Which.GroupCurrency || which == Which.ExpenseCurrency || which == Which.Category
+
+-- The choices with every word of `search` in their label or their heading.
+pub fn matching(
+  _ choices: Array(Choice),
+  search: Text,
+) -> Array(Choice)
+= {
+  let wanted = Array.filter(Text.split(Text.to_lower_ascii(search), " "), fn(w) => !Text.is_empty(w))
+  Array.filter(
+    choices,
+    fn(c) => {
+      let whole = Text.to_lower_ascii(c.heading ++ " " ++ c.label)
+      Array.all(wanted, fn(w) => Text.contains(whole, w))
+    },
+  )
+}
+
+-- The place of `value` among the choices, or 0.
+pub fn place_of(
+  _ choices: Array(Choice),
+  value: Text,
+) -> Int
+= Option.with_default(Array.find_index(choices, fn(c) => c.value == value), default: 0)
+
+-- Where a key moves the mark. Nothing wraps around, as in the original.
+pub fn moved(
+  _ highlighted: Int,
+  key: Text,
+  count: Int,
+) -> Int
+= match key {
+  "ArrowDown" => Int.max(Int.min(highlighted + 1, count - 1), 0),
+  "ArrowUp" => Int.max(highlighted - 1, 0),
+  "Home" => 0,
+  "End" => Int.max(count - 1, 0),
+  _ => highlighted,
+}
+
+test "a search finds a currency by its code and its name" = Array.map(Array.concat(matching(currencies(t: Spliit.Words.english, custom: "Custom"), search: "us do"), ys: matching(currencies(t: Spliit.Words.english, custom: "Custom"), search: "gbp")), fn(c) => c.value) == ["USD", "AUD", "GBP"]

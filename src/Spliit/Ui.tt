@@ -1,0 +1,425 @@
+-- The parts that every page uses. The class names are those of the original, whose stylesheet the app shares.
+module Spliit.Ui
+realm shared
+
+import Core.Array
+import Core.Int
+import Core.Option
+import Core.Text
+import Spliit.Category
+import Spliit.Icon
+import Spliit.Machine
+import Spliit.Picker
+import Spliit.Rich
+
+pub let primary: ClassList = ClassList.of("inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 px-4 py-2")
+
+pub let secondary: ClassList = ClassList.of("inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2")
+
+pub let destructive: ClassList = ClassList.of("inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-destructive text-destructive-foreground hover:bg-destructive/90 h-10 px-4 py-2")
+
+pub let ghost: ClassList = ClassList.of("inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 hover:bg-accent hover:text-accent-foreground h-10 px-4 py-2")
+
+pub let link_look: ClassList = ClassList.of("inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 text-primary underline-offset-4 hover:underline h-10 px-4 py-2")
+
+pub let field_look: ClassList = ClassList.of("flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 text-base")
+
+pub let area_look: ClassList = ClassList.of("flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 text-base")
+
+-- A text of the original with its <strong> parts.
+pub view strong_text(
+  template: Text,
+) -> View(m) content { Phrasing } = {
+  for piece in Spliit.Rich.pieces(template) key piece.at {
+    if piece.tag == "strong" {
+      strong() {
+        text(piece.body)
+      }
+    } else {
+      text(piece.body)
+    }
+  }
+}
+
+pub view field_label(
+  target: Text,
+  words: Text,
+  is_wrong: Bool,
+) -> View(m) content { Phrasing, Label } = {
+  label(
+    html_for: target,
+    class: if is_wrong {
+      "text-sm font-medium leading-none text-destructive"
+    } else {
+      "text-sm font-medium leading-none"
+    },
+  ) {
+    text(words)
+  }
+}
+
+pub view hint(
+  words: Text,
+) -> View(m) content { Flow } = {
+  p(class: "text-sm text-muted-foreground") {
+    text(words)
+  }
+}
+
+pub view fault_note(
+  words: Option(Text),
+) -> View(m) content { Flow } = {
+  match words {
+    Some(why) => {
+      p(class: "text-sm font-medium text-destructive", role: "alert") {
+        text(why)
+      }
+    },
+    None => {},
+  }
+}
+
+-- A box that is ticked or not. Its label points at `id`.
+pub view tick(
+  id: Text,
+  is_on: Bool,
+  on_tick: m,
+) -> View(m) content { Flow, Phrasing, Interactive, Embedded } = {
+  button(
+    kind: Button,
+    id: id,
+    role: "checkbox",
+    aria_checked: if is_on {
+      "true"
+    } else {
+      "false"
+    },
+    data_state: if is_on {
+      "checked"
+    } else {
+      "unchecked"
+    },
+    class: "peer h-4 w-4 shrink-0 rounded-sm border border-primary ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground",
+    on_click: on_tick,
+  ) {
+    if is_on {
+      span(class: "flex items-center justify-center text-current") {
+        Spliit.Icon.icon(of: Spliit.Icon.Icon.Check, look: ClassList.of("h-4 w-4"))
+      }
+    }
+  }
+}
+
+pub fn listed(
+  _ state: Spliit.Machine.State,
+  which: Spliit.Picker.Which,
+) -> Array(Spliit.Picker.Choice)
+= match state.open {
+  Some(open) => if open.which == which {
+    Spliit.Picker.matching(Spliit.Machine.choices(state, which: which), search: open.search)
+  } else {
+    []
+  },
+  None => [],
+}
+
+-- The choices that start a new heading.
+pub struct Line {
+  at: Int,
+  choice: Spliit.Picker.Choice,
+  is_first: Bool,
+}
+
+pub fn lines(
+  _ choices: Array(Spliit.Picker.Choice),
+) -> Array(Line)
+= {
+  let none: Array(Line) = []
+  Array.fold(choices, init: (none, ""), step: fn(acc, c) => (Array.push(acc.0, value: Line { at: Array.len(acc.0), choice: c, is_first: c.heading != acc.1 }), c.heading)).0
+}
+
+pub fn option_id(
+  field: Text,
+  at: Int,
+) -> Text
+= field ++ "-" ++ Int.to_text(at)
+
+pub fn label_of(
+  _ state: Spliit.Machine.State,
+  which: Spliit.Picker.Which,
+) -> Option(Text)
+= {
+  let value = Spliit.Machine.value_of(state, which: which)
+  Option.map(Array.find(Spliit.Machine.choices(state, which: which), fn(c) => c.value == value), f: fn(c) => c.label)
+}
+
+-- A field that opens a short list: who paid, how to split.
+pub view short_list(
+  state: Spliit.Machine.State,
+  which: Spliit.Picker.Which,
+  field: Text,
+  test_id: Text,
+  placeholder: Text,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive, Embedded } = {
+  div(class: "relative") {
+    button(
+      kind: Button,
+      id: field,
+      role: "combobox",
+      aria_haspopup: "listbox",
+      aria_expanded: if is_open(state, which: which) {
+        "true"
+      } else {
+        "false"
+      },
+      aria_controls: field ++ "-list",
+      aria_activedescendant: match state.open {
+        Some(open) => if open.which == which {
+          option_id(field: field, at: open.highlighted)
+        } else {
+          ""
+        },
+        None => "",
+      },
+      data_testid: test_id,
+      data_prevent_keys: if is_open(state, which: which) {
+        "ArrowDown ArrowUp Home End Enter Space Escape"
+      } else {
+        "ArrowDown ArrowUp"
+      },
+      class: "flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 [&>span]:line-clamp-1",
+      on_click: Spliit.Machine.UiMsg.Opened(which),
+      on_keydown: fn(key) => Spliit.Machine.UiMsg.Pressed { which: which, key: key },
+    ) {
+      span() {
+        text(Option.with_default(label_of(state, which: which), default: placeholder))
+      }
+      Spliit.Icon.icon(of: Spliit.Icon.Icon.ChevronDown, look: ClassList.of("h-4 w-4 opacity-50"))
+    }
+    match state.open {
+      Some(open) => {
+        if open.which == which {
+          backdrop()
+          div(id: field ++ "-list", role: "listbox", class: "popup max-h-96 overflow-y-auto min-w-[8rem] w-full rounded-md border bg-popover text-popover-foreground shadow-md p-1") {
+            for line in lines(listed(state, which: which)) key line.at {
+              button(
+                kind: Button,
+                id: option_id(field: field, at: line.at),
+                role: "option",
+                tab_index: -1,
+                aria_selected: if line.choice.value == Spliit.Machine.value_of(state, which: which) {
+                  "true"
+                } else {
+                  "false"
+                },
+                data_marked: if line.at == open.highlighted {
+                  "true"
+                } else {
+                  "false"
+                },
+                class: "choice relative flex w-full cursor-default select-none items-center rounded-sm py-1.5 pl-8 pr-2 text-sm outline-none",
+                on_click: Spliit.Machine.UiMsg.Picked { which: which, value: line.choice.value },
+              ) {
+                span(class: "absolute left-2 flex h-3.5 w-3.5 items-center justify-center") {
+                  if line.choice.value == Spliit.Machine.value_of(state, which: which) {
+                    Spliit.Icon.icon(of: Spliit.Icon.Icon.Check, look: ClassList.of("h-4 w-4"))
+                  }
+                }
+                span() {
+                  text(line.choice.label)
+                }
+              }
+            }
+          }
+        }
+      },
+      None => {},
+    }
+  }
+}
+
+pub fn is_open(
+  _ state: Spliit.Machine.State,
+  which: Spliit.Picker.Which,
+) -> Bool
+= match state.open {
+  Some(open) => open.which == which,
+  None => false,
+}
+
+-- A click beside an open list closes it.
+pub view backdrop() -> View(Spliit.Machine.UiMsg) content { Phrasing, Interactive } = {
+  button(kind: Button, class: "backdrop", tab_index: -1, aria_hidden: "true", on_click: Spliit.Machine.UiMsg.Closed) {}
+}
+
+-- A menu or a small window under the button that opens it.
+pub view popup(
+  look: ClassList,
+  body: View(Spliit.Machine.UiMsg),
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Form, Label, Embedded } = {
+  backdrop()
+  div(class: ClassList.join(ClassList.of("popup-end rounded-md border bg-popover text-popover-foreground shadow-md"), look)) {
+    {
+      body
+    }
+  }
+}
+
+pub let menu_item: ClassList = ClassList.of("relative flex w-full cursor-default select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground")
+
+pub view card_head(
+  title: Text,
+  about: Text,
+) -> View(m) content { Flow, Phrasing, Heading } = {
+  div(class: "flex flex-col space-y-1.5 p-6") {
+    h3(class: "text-2xl font-semibold leading-none tracking-tight") {
+      text(title)
+    }
+    hint(words: about)
+  }
+}
+
+pub view flag(
+  code: Text,
+) -> View(m) content { Phrasing, Embedded } = {
+  img(src: flag_url(code: code), class: "w-4", alt: Decorative, width: 16, height: 12)
+}
+
+fn flag_url(
+  code: Text,
+) -> Url
+= Url.parse(
+  "/flags/" ++ (if Text.is_empty(code) {
+    "un"
+  } else {
+    Text.to_lower_ascii(Text.from_scalars(Array.take(Text.scalars(code), 2)))
+  }) ++ ".png",
+)
+
+-- A choice of a long list: a currency with its flag, or a category with its icon.
+view face(
+  which: Spliit.Picker.Which,
+  value: Text,
+  words: Text,
+) -> View(m) content { Phrasing, Embedded } = {
+  span(class: "flex items-center gap-3") {
+    if which == Spliit.Picker.Which.Category {
+      Spliit.Icon.icon(of: Spliit.Category.icon(Option.with_default(Int.parse(value), default: 0)), look: ClassList.of("w-4 h-4"))
+    } else {
+      flag(code: value)
+    }
+    text(words)
+  }
+}
+
+-- A field that opens a long list with a search: currencies and categories.
+pub view long_list(
+  state: Spliit.Machine.State,
+  which: Spliit.Picker.Which,
+  field: Text,
+  placeholder: Text,
+  nothing: Text,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive, Embedded, Label } = {
+  div(class: "relative") {
+    button(
+      kind: Button,
+      id: field,
+      role: "combobox",
+      aria_haspopup: "dialog",
+      aria_expanded: if is_open(state, which: which) {
+        "true"
+      } else {
+        "false"
+      },
+      class: "items-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 border border-input bg-background hover:bg-accent hover:text-accent-foreground h-10 px-4 py-2 flex w-full justify-between",
+      on_click: Spliit.Machine.UiMsg.Opened(which),
+    ) {
+      face(which: which, value: Spliit.Machine.value_of(state, which: which), words: Option.with_default(label_of(state, which: which), default: ""))
+      Spliit.Icon.icon(of: Spliit.Icon.Icon.ChevronDown, look: ClassList.of("ml-2 h-4 w-4 shrink-0 opacity-50"))
+    }
+    match state.open {
+      Some(open) => {
+        if open.which == which {
+          backdrop()
+          div(class: "popup w-72 rounded-md border bg-popover text-popover-foreground shadow-md outline-none") {
+            div(class: "flex items-center border-b px-3") {
+              Spliit.Icon.icon(of: Spliit.Icon.Icon.Search, look: ClassList.of("mr-2 h-4 w-4 shrink-0 opacity-50"))
+              input(class: "flex h-11 w-full rounded-md bg-transparent py-3 outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50 text-base", id: field ++ "-search", placeholder: placeholder, aria_label: placeholder, autocomplete: "off", autofocus: true, role: "combobox", aria_expanded: "true", aria_autocomplete: "list", aria_controls: field ++ "-list", aria_activedescendant: option_id(field: field, at: open.highlighted), data_prevent_keys: "ArrowDown ArrowUp Enter Escape", value: open.search, on_input: Spliit.Machine.UiMsg.Searched, on_keydown: fn(key) => Spliit.Machine.UiMsg.Pressed { which: which, key: key })
+            }
+            div(id: field ++ "-list", role: "listbox", aria_label: placeholder, class: "max-h-[300px] overflow-y-auto overflow-x-hidden p-1 text-foreground") {
+              for line in lines(listed(state, which: which)) key line.at {
+                if line.is_first {
+                  div(class: "px-2 py-1.5 text-xs font-medium text-muted-foreground", aria_hidden: "true") {
+                    text(line.choice.heading)
+                  }
+                }
+                button(
+                  kind: Button,
+                  id: option_id(field: field, at: line.at),
+                  role: "option",
+                  tab_index: -1,
+                  aria_selected: if line.at == open.highlighted {
+                    "true"
+                  } else {
+                    "false"
+                  },
+                  data_marked: if line.at == open.highlighted {
+                    "true"
+                  } else {
+                    "false"
+                  },
+                  class: "choice relative flex w-full cursor-default select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none",
+                  on_click: Spliit.Machine.UiMsg.Picked { which: which, value: line.choice.value },
+                ) {
+                  face(which: which, value: line.choice.value, words: line.choice.label)
+                }
+              }
+              if Array.len(listed(state, which: which)) == 0 {
+                p(class: "py-6 text-center text-sm") {
+                  text(nothing)
+                }
+              }
+            }
+          }
+        }
+      },
+      None => {},
+    }
+  }
+}
+
+-- A dialog over the page. Escape and a click beside it close it.
+pub view modal(
+  title: Text,
+  about: Text,
+  is_small: Bool,
+  body: View(Spliit.Machine.UiMsg),
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Form, Label, Embedded } = {
+  dialog(
+    modal_open: true,
+    on_close: Spliit.Machine.UiMsg.DialogClosed,
+    aria_labelledby: "dialog-title",
+    aria_describedby: "dialog-about",
+    class: if is_small {
+      "modal grid w-full max-w-lg gap-4 border bg-background p-6 shadow-lg sm:rounded-lg sm:max-w-[425px]"
+    } else {
+      "modal grid w-full max-w-lg gap-4 border bg-background p-6 shadow-lg sm:rounded-lg"
+    },
+  ) {
+    h2(id: "dialog-title", class: "text-lg font-semibold leading-none tracking-tight") {
+      text(title)
+    }
+    p(id: "dialog-about", class: "text-sm text-muted-foreground") {
+      text(about)
+    }
+    {
+      body
+    }
+    button(kind: Button, class: "absolute right-4 top-4 rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none", on_click: Spliit.Machine.UiMsg.DialogClosed) {
+      Spliit.Icon.icon(of: Spliit.Icon.Icon.X, look: ClassList.of("h-4 w-4"))
+      span(class: "sr-only") {
+        "Close"
+      }
+    }
+  }
+}

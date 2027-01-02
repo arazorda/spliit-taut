@@ -1,0 +1,215 @@
+-- What happened in a group, newest first.
+module Spliit.Activity
+realm shared
+
+import Core.Array
+import Core.Option
+import Core.Text
+import Spliit.Day
+import Spliit.Group
+import Spliit.GroupPage
+import Spliit.Icon
+import Spliit.Machine
+import Spliit.Rich
+import Spliit.Routes
+import Spliit.Ui
+import TautIntl.Show
+
+-- The heading over an entry, and whether the entries under it name their day.
+fn period_name(
+  _ day: Spliit.Day.Day,
+  today: Spliit.Day.Day,
+) -> Text
+= {
+  let w = Spliit.Machine.t.activity.groups
+  let ago = Spliit.Day.Day.to_int(today) - Spliit.Day.Day.to_int(day)
+  if ago <= 0 {
+    w.today
+  } else if ago == 1 {
+    w.yesterday
+  } else if Spliit.Day.is_same_week(day, other: today, starts_on: 0) {
+    w.earlier_this_week
+  } else if Spliit.Day.is_same_week(day, other: Spliit.Day.plus(today, days: -7), starts_on: 0) {
+    w.last_week
+  } else {
+    match Spliit.Day.period(day, today: today, starts_on: 0) {
+      Spliit.Day.Period.Upcoming | Spliit.Day.Period.ThisWeek | Spliit.Day.Period.EarlierThisMonth => w.earlier_this_month,
+      Spliit.Day.Period.LastMonth => w.last_month,
+      Spliit.Day.Period.EarlierThisYear => w.earlier_this_year,
+      Spliit.Day.Period.LastYear => w.last_year,
+      Spliit.Day.Period.Older => w.older,
+    }
+  }
+}
+
+fn day_of(
+  _ at: Int,
+  zone: Text,
+  today: Spliit.Day.Day,
+) -> Spliit.Day.Day
+= Option.with_default(Spliit.Day.parse(TautIntl.Show.day_at(zone: zone, at: at)), default: today)
+
+struct Block {
+  name: Text,
+  entries: Array(Spliit.Group.Activity),
+}
+
+fn blocks(
+  _ entries: Array(Spliit.Group.Activity),
+  zone: Text,
+  today: Spliit.Day.Day,
+) -> Array(Block)
+= {
+  let none: Array(Block) = []
+  Array.fold(
+    entries,
+    init: none,
+    step: fn(acc, e) => {
+      let name = period_name(day_of(e.at, zone: zone, today: today), today: today)
+      let last = Array.len(acc) - 1
+      if last >= 0 && acc[last].name == name {
+        Array.set(acc, last, value: Block { name: name, entries: Array.push(acc[last].entries, value: e) })
+      } else {
+        Array.push(acc, value: Block { name: name, entries: [e] })
+      }
+    },
+  )
+}
+
+pub view card(
+  state: Spliit.Machine.State,
+  group: Spliit.Group.Group,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Embedded } = {
+  div(class: "rounded-lg border bg-card text-card-foreground shadow-sm mb-4") {
+    Spliit.Ui.card_head(title: Spliit.Machine.t.activity.title, about: Spliit.Machine.t.activity.description)
+    div(class: "p-6 pt-0 flex flex-col space-y-4") {
+      match shown(state) {
+        None => {
+          loading()
+        },
+        Some(log) => {
+          if Array.len(log.entries) == 0 {
+            p(class: "text-sm py-6") {
+              text(Spliit.Machine.t.activity.no_activity)
+            }
+          }
+          for block in blocks(log.entries, zone: state.zone, today: state.today) key block.name {
+            div() {
+              div(class: "text-muted-foreground text-xs py-1 font-semibold sticky top-16 bg-white dark:bg-[#1b1917]") {
+                text(block.name)
+              }
+              for entry in block.entries key entry.id {
+                entry_line(group: group, entry: entry, zone: state.zone, has_day: block.name != Spliit.Machine.t.activity.groups.today && block.name != Spliit.Machine.t.activity.groups.yesterday)
+              }
+            }
+          }
+          if log.has_more {
+            loading()
+          }
+        },
+      }
+    }
+  }
+}
+
+-- Times need the zone of the browser, which the server does not know.
+fn shown(
+  _ state: Spliit.Machine.State,
+) -> Option(Spliit.Group.Log)
+= if Text.is_empty(state.zone) {
+  None
+} else {
+  state.log
+}
+
+view loading() -> View(m) content { Flow } = {
+  div(id: "more", class: "flex flex-col gap-4") {
+    div(class: "animate-pulse rounded-md bg-muted mt-2 h-3 w-24") {}
+    for at in [0, 1, 2, 3, 4] key at {
+      div(class: "flex gap-2 p-2") {
+        div(class: "flex-0") {
+          div(class: "animate-pulse rounded-md bg-muted h-3 w-12") {}
+        }
+        div(class: "flex-1") {
+          div(class: "animate-pulse rounded-md bg-muted h-3 w-48") {}
+        }
+      }
+    }
+  }
+}
+
+fn template(
+  _ kind: Spliit.Group.ActivityKind,
+) -> Text
+= {
+  let w = Spliit.Machine.t.activity
+  match kind {
+    Spliit.Group.ActivityKind.GroupChanged => w.settings_modified,
+    Spliit.Group.ActivityKind.ExpenseAdded => w.expense_created,
+    Spliit.Group.ActivityKind.ExpenseChanged => w.expense_updated,
+    Spliit.Group.ActivityKind.ExpenseDeleted => w.expense_deleted,
+    Spliit.Group.ActivityKind.DeletionPlanned => w.group_deletion_scheduled,
+    Spliit.Group.ActivityKind.GroupRestored => w.group_restored,
+  }
+}
+
+fn who(
+  _ entry: Spliit.Group.Activity,
+  group: Spliit.Group.Group,
+) -> Text
+= match Array.find(group.participants, fn(p) => p.id == entry.participant) {
+  Some(found) => found.name,
+  None => Spliit.Machine.t.activity.someone,
+}
+
+view entry_line(
+  group: Spliit.Group.Group,
+  entry: Spliit.Group.Activity,
+  zone: Text,
+  has_day: Bool,
+) -> View(m) content { Flow, Phrasing, Interactive, Embedded } = {
+  div(
+    class: if entry.is_there {
+      "relative flex justify-between sm:rounded-lg px-2 sm:pr-1 sm:pl-2 py-2 text-sm hover:bg-accent gap-1 items-stretch cursor-pointer"
+    } else {
+      "relative flex justify-between sm:rounded-lg px-2 sm:pr-1 sm:pl-2 py-2 text-sm hover:bg-accent gap-1 items-stretch"
+    },
+  ) {
+    div(class: "flex flex-col justify-between items-start") {
+      if has_day {
+        div(class: "mt-1 text-xs/5 text-muted-foreground") {
+          text(Spliit.Day.show_moment(entry.at, zone: zone, locale: Spliit.Machine.locale))
+        }
+      }
+      div(class: "my-1 text-xs/5 text-muted-foreground") {
+        text(TautIntl.Show.time(locale: Spliit.Machine.locale, zone: zone, at: entry.at))
+      }
+    }
+    div(class: "flex-1") {
+      div(class: "m-1") {
+        for piece in Spliit.Rich.told(template(entry.kind), values: [("expense", entry.title), ("participant", who(entry, group: group))]) key piece.at {
+          match piece.tag {
+            "em" => {
+              em() {
+                text("“" ++ piece.body ++ "”")
+              }
+            },
+            "strong" => {
+              strong() {
+                text(piece.body)
+              }
+            },
+            _ => {
+              text(piece.body)
+            },
+          }
+        }
+      }
+    }
+    if entry.is_there {
+      a(class: "cover self-center hidden sm:flex items-center justify-center text-primary w-5 h-5", aria_label: entry.title, href: Spliit.GroupPage.to(Spliit.Routes.Route.EditExpense { id: group.id, expense: entry.expense })) {
+        Spliit.Icon.icon(of: Spliit.Icon.Icon.ChevronRight, look: ClassList.of("w-4 h-4"))
+      }
+    }
+  }
+}

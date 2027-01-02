@@ -1,0 +1,634 @@
+-- The pages of one group: its name and tabs, the list of expenses, the balances.
+module Spliit.GroupPage
+realm shared
+
+import Core.Array
+import Core.Int
+import Core.Option
+import Core.Text
+import Spliit.Category
+import Spliit.Day
+import Spliit.Group
+import Spliit.Icon
+import Spliit.Machine
+import Spliit.Money
+import Spliit.Rich
+import Spliit.Routes
+import Spliit.Split
+import Spliit.Ui
+import Std.Ui.Route
+
+fn tab_icon(
+  _ tab: Spliit.Routes.Tab,
+) -> Spliit.Icon.Icon
+= match tab {
+  Spliit.Routes.Tab.Expenses => Spliit.Icon.Icon.Receipt,
+  Spliit.Routes.Tab.Balances => Spliit.Icon.Icon.Scale,
+  Spliit.Routes.Tab.Information => Spliit.Icon.Icon.Info,
+  Spliit.Routes.Tab.Stats => Spliit.Icon.Icon.BarChart3,
+  Spliit.Routes.Tab.Activity => Spliit.Icon.Icon.Activity,
+  Spliit.Routes.Tab.Settings => Spliit.Icon.Icon.Settings,
+}
+
+-- The tab of a page. The forms for an expense belong to the first one.
+pub fn tab_of(
+  _ route: Spliit.Routes.Route,
+) -> Spliit.Routes.Tab
+= match route {
+  Spliit.Routes.Route.Group { tab, .. } => tab,
+  Spliit.Routes.Route.Home | Spliit.Routes.Route.Groups | Spliit.Routes.Route.CreateGroup | Spliit.Routes.Route.CreateExpense { .. } | Spliit.Routes.Route.EditExpense { .. } | Spliit.Routes.Route.Missing(_) => Spliit.Routes.Tab.Expenses,
+}
+
+pub fn to(
+  _ route: Spliit.Routes.Route,
+) -> Url
+= Std.Ui.Route.href(Spliit.Routes.print(route: route))
+
+fn tab_index(
+  _ tab: Spliit.Routes.Tab,
+) -> Int
+= Option.with_default(Array.find_index(Spliit.Routes.tabs, fn(x) => x == tab), default: 0)
+
+pub view heading(
+  id: Text,
+  name: Option(Text),
+  route: Spliit.Routes.Route,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Embedded } = {
+  div(class: "flex flex-col justify-between gap-3") {
+    h1(class: "font-bold text-2xl") {
+      a(href: to(Spliit.Routes.Route.Group { id: id, tab: Spliit.Routes.Tab.Expenses })) {
+        match name {
+          Some(words) => {
+            span(class: "flex") {
+              text(words)
+            }
+          },
+          None => {
+            span(class: "flex animate-pulse rounded-md bg-muted mt-1.5 mb-1.5 h-5 w-32") {}
+          },
+        }
+      }
+    }
+    div(class: "flex gap-2 justify-between") {
+      div(class: "[&>*]:border flex-1 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden") {
+        div(role: "tablist", class: "inline-flex h-10 items-center justify-center rounded-md bg-muted p-1 text-muted-foreground") {
+          for tab in Spliit.Routes.tabs key tab_index(tab) {
+            a(
+              role: "tab",
+              aria_selected: if tab == tab_of(route) {
+                "true"
+              } else {
+                "false"
+              },
+              data_state: if tab == tab_of(route) {
+                "active"
+              } else {
+                "inactive"
+              },
+              title: Spliit.Machine.tab_name(tab),
+              aria_label: Spliit.Machine.tab_name(tab),
+              class: "inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 py-1.5 text-sm font-medium ring-offset-background transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-sm gap-2",
+              href: to(Spliit.Routes.Route.Group { id: id, tab: tab }),
+            ) {
+              Spliit.Icon.icon(of: tab_icon(tab), look: ClassList.of("w-4 h-4"))
+              span(class: "hidden sm:inline") {
+                text(Spliit.Machine.tab_name(tab))
+              }
+            }
+          }
+        }
+      }
+      button(kind: Button, title: Spliit.Machine.t.share.title, aria_haspopup: "dialog", class: "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 w-10 flex-shrink-0") {
+        Spliit.Icon.icon(of: Spliit.Icon.Icon.Share, look: ClassList.of("w-4 h-4"))
+      }
+    }
+  }
+}
+
+pub view information_card(
+  group: Spliit.Group.Group,
+) -> View(m) content { Flow, Phrasing, Heading, Interactive, Embedded } = {
+  div(class: "rounded-lg border bg-card text-card-foreground shadow-sm mb-4") {
+    div(class: "flex flex-col space-y-1.5 p-6") {
+      h3(class: "text-2xl font-semibold leading-none tracking-tight flex justify-between") {
+        span() {
+          text(Spliit.Machine.t.information.title)
+        }
+        a(class: "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 w-10 -mb-12", aria_label: Spliit.Machine.t.settings.title, href: to(Spliit.Routes.Route.Group { id: group.id, tab: Spliit.Routes.Tab.Settings })) {
+          Spliit.Icon.icon(of: Spliit.Icon.Icon.Pencil, look: ClassList.of("w-4 h-4"))
+        }
+      }
+      p(class: "text-sm text-muted-foreground mr-12") {
+        text(Spliit.Machine.t.information.description)
+      }
+    }
+    div(class: "p-6 pt-0 text-sm sm:text-base max-w-full whitespace-break-spaces") {
+      if group.information == "" {
+        p(class: "text-muted-foreground text-sm") {
+          text(Spliit.Machine.t.information.empty)
+        }
+      } else {
+        p(class: "text-foreground") {
+          text(group.information)
+        }
+      }
+    }
+  }
+}
+
+-- Who uses this browser ------------------------------------------------------------------------------------------------
+pub view who_dialog(
+  state: Spliit.Machine.State,
+  group: Spliit.Group.Group,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Form, Label, Embedded } = {
+  Spliit.Ui.modal(title: Spliit.Machine.t.expenses.active_user_modal.title, about: Spliit.Machine.t.expenses.active_user_modal.description, is_small: true, body: who_form(state: state, group: group))
+}
+
+view who_form(
+  state: Spliit.Machine.State,
+  group: Spliit.Group.Group,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive, Form, Label } = {
+  form(class: "grid items-start gap-4", on_submit: Spliit.Machine.UiMsg.WhoSent) {
+    div(role: "radiogroup", class: "flex flex-col gap-4 my-4") {
+      choice(id: "None", name: Spliit.Machine.t.expenses.active_user_modal.nobody, who: state.who)
+      for person in group.participants key person.id {
+        choice(id: person.id, name: person.name, who: state.who)
+      }
+    }
+    button(kind: Submit, class: Spliit.Ui.primary) {
+      text(Spliit.Machine.t.expenses.active_user_modal.save)
+    }
+  }
+  p(class: "text-sm text-center text-muted-foreground") {
+    text(Spliit.Machine.t.expenses.active_user_modal.footer)
+  }
+}
+
+view choice(
+  id: Text,
+  name: Text,
+  who: Text,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive, Label } = {
+  div(class: "flex items-center space-x-2") {
+    input(kind: "radio", id: "who-" ++ id, name: "who", value: id, checked: who == id, class: "radio aspect-square h-4 w-4 rounded-full border border-primary text-primary ring-offset-background focus:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2", on_change: fn(_value) => Spliit.Machine.UiMsg.WhoPicked(id))
+    label(
+      html_for: "who-" ++ id,
+      class: if id == "None" {
+        "text-sm leading-none italic font-normal flex-1"
+      } else {
+        "text-sm font-medium leading-none flex-1"
+      },
+    ) {
+      text(name)
+    }
+  }
+}
+
+fn export_url(
+  id: Text,
+  kind: Text,
+) -> Url
+= Url.parse("/groups/" ++ Std.Ui.Route.encode(id, keep: "-_") ++ "/expenses/export/" ++ kind)
+
+view export_menu(
+  id: Text,
+) -> View(m) content { Flow, Phrasing, Interactive, Embedded } = {
+  div(role: "menu") {
+    a(role: "menuitem", class: Spliit.Ui.menu_item, target: "_blank", href: export_url(id: id, kind: "json"), title: Spliit.Machine.t.expenses.export_json) {
+      span(class: "flex items-center gap-2") {
+        Spliit.Icon.icon(of: Spliit.Icon.Icon.FileJson, look: ClassList.of("w-4 h-4"))
+        text(Spliit.Machine.t.expenses.export_json)
+      }
+    }
+    a(role: "menuitem", class: Spliit.Ui.menu_item, target: "_blank", href: export_url(id: id, kind: "csv"), title: Spliit.Machine.t.expenses.export_csv) {
+      span(class: "flex items-center gap-2") {
+        Spliit.Icon.icon(of: Spliit.Icon.Icon.FileDown, look: ClassList.of("w-4 h-4"))
+        text(Spliit.Machine.t.expenses.export_csv)
+      }
+    }
+  }
+}
+
+-- Expenses -----------------------------------------------------------------------------------------------------------
+fn period_name(
+  _ period: Spliit.Day.Period,
+) -> Text
+= {
+  let w = Spliit.Machine.t.expenses.groups
+  match period {
+    Spliit.Day.Period.Upcoming => w.upcoming,
+    Spliit.Day.Period.ThisWeek => w.this_week,
+    Spliit.Day.Period.EarlierThisMonth => w.earlier_this_month,
+    Spliit.Day.Period.LastMonth => w.last_month,
+    Spliit.Day.Period.EarlierThisYear => w.earlier_this_year,
+    Spliit.Day.Period.LastYear => w.last_year,
+    Spliit.Day.Period.Older => w.older,
+  }
+}
+
+struct Block {
+  name: Text,
+  expenses: Array(Spliit.Group.Expense),
+}
+
+-- The expenses come newest first, so those of one period stand together.
+fn blocks(
+  _ expenses: Array(Spliit.Group.Expense),
+  today: Spliit.Day.Day,
+) -> Array(Block)
+= {
+  let none: Array(Block) = []
+  Array.fold(
+    expenses,
+    init: none,
+    step: fn(acc, e) => {
+      let name = period_name(Spliit.Day.period(e.day, today: today, starts_on: 0))
+      let last = Array.len(acc) - 1
+      if last >= 0 && acc[last].name == name {
+        Array.set(acc, last, value: Block { name: name, expenses: Array.push(acc[last].expenses, value: e) })
+      } else {
+        Array.push(acc, value: Block { name: name, expenses: [e] })
+      }
+    },
+  )
+}
+
+pub view expense_list(
+  state: Spliit.Machine.State,
+  page: Spliit.Group.Page,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Form, Label, Embedded } = {
+  if state.dialog == Some(Spliit.Machine.Dialog.WhoAreYou) {
+    who_dialog(state: state, group: page.group)
+  }
+  div(class: "border bg-card text-card-foreground shadow-sm mb-4 rounded-none -mx-4 border-x-0 sm:border-x sm:rounded-lg sm:mx-0") {
+    div(class: "flex flex-1") {
+      div(class: "flex flex-col space-y-1.5 flex-1 p-4 sm:p-6") {
+        h3(class: "text-2xl font-semibold leading-none tracking-tight") {
+          text(Spliit.Machine.t.expenses.title)
+        }
+        Spliit.Ui.hint(words: Spliit.Machine.t.expenses.description)
+      }
+      div(class: "p-4 sm:p-6 flex flex-row space-y-0 gap-2") {
+        div(class: "relative") {
+          button(kind: Button, title: Spliit.Machine.t.expenses.export_, aria_haspopup: "menu", on_click: Spliit.Machine.UiMsg.MenuOpened("export"), class: "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 w-10") {
+            Spliit.Icon.icon(of: Spliit.Icon.Icon.Download, look: ClassList.of("w-4 h-4"))
+          }
+          if state.menu == "export" {
+            Spliit.Ui.popup(look: ClassList.of("min-w-[8rem] p-1 whitespace-nowrap"), body: export_menu(id: page.group.id))
+          }
+        }
+        a(title: Spliit.Machine.t.expenses.create, class: "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 w-10", href: to(Spliit.Routes.Route.CreateExpense { id: page.group.id, prefill: None })) {
+          Spliit.Icon.icon(of: Spliit.Icon.Icon.Plus, look: ClassList.of("w-4 h-4"))
+        }
+      }
+    }
+    div(class: "p-0 pt-2 pb-4 sm:pb-6 flex flex-col gap-4 relative") {
+      div(class: "mx-4 sm:mx-6 flex relative") {
+        Spliit.Icon.icon(of: Spliit.Icon.Icon.Search, look: ClassList.of("absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground"))
+        input(id: "search", kind: "search", value: state.search, on_input: Spliit.Machine.UiMsg.ListSearched, class: "flex h-10 w-full rounded-md border border-input px-3 py-2 ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 pl-10 text-sm focus:text-base bg-muted border-none text-muted-foreground", placeholder: Spliit.Machine.t.expenses.search_placeholder, aria_label: Spliit.Machine.t.expenses.search_placeholder, maxlength: 200)
+        if state.search != "" {
+          button(kind: Button, class: "absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 cursor-pointer", aria_label: Spliit.Machine.t.expense_form.cancel, on_click: Spliit.Machine.UiMsg.ListSearched("")) {
+            Spliit.Icon.icon(of: Spliit.Icon.Icon.XCircle, look: ClassList.of("w-4 h-4"))
+          }
+        }
+      }
+      rows(state: state, group: page.group, part: Spliit.Machine.listed(state, page: page))
+    }
+  }
+}
+
+view skeleton(
+  look: ClassList,
+) -> View(m) content { Flow, Phrasing } = {
+  div(class: ClassList.join(ClassList.of("animate-pulse bg-muted rounded-full"), look)) {}
+}
+
+-- The place of the expenses that are on their way.
+view loading() -> View(m) content { Flow, Phrasing } = {
+  div(id: "more") {
+    skeleton(look: ClassList.of("mx-4 sm:mx-6 mt-1 mb-2 h-3 w-32"))
+    for line in [0, 1, 2] key line {
+      div(class: "flex justify-between items-start px-2 sm:px-6 py-4 text-sm gap-2") {
+        div(class: "flex-0 pl-2 pr-1") {
+          skeleton(look: ClassList.of("h-4 w-4"))
+        }
+        div(class: "flex-1 flex flex-col gap-2") {
+          skeleton(look: ClassList.of("h-4 w-16"))
+          skeleton(look: ClassList.of("h-4 w-32"))
+        }
+        div(class: "flex-0 flex flex-col gap-2 items-end mr-2 sm:mr-12") {
+          skeleton(look: ClassList.of("h-4 w-16"))
+          skeleton(look: ClassList.of("h-4 w-20"))
+        }
+      }
+    }
+  }
+}
+
+view rows(
+  state: Spliit.Machine.State,
+  group: Spliit.Group.Group,
+  part: Spliit.Group.Part,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Embedded } = {
+  if Array.len(part.expenses) == 0 {
+    p(class: "px-6 text-sm py-6") {
+      text(Spliit.Machine.t.expenses.no_expenses ++ " ")
+      a(class: ClassList.join(Spliit.Ui.link_look, ClassList.of("-m-4")), href: to(Spliit.Routes.Route.CreateExpense { id: group.id, prefill: None })) {
+        text(Spliit.Machine.t.expenses.create_first)
+      }
+    }
+  }
+  for block in blocks(part.expenses, today: state.today) key block.name {
+    div() {
+      div(class: "text-muted-foreground text-xs pl-4 sm:pl-6 py-1 font-semibold sticky top-16 bg-white dark:bg-[#1b1917]") {
+        text(block.name)
+      }
+      for expense in block.expenses key expense.id {
+        card(group: group, expense: expense, active: state.active)
+      }
+    }
+  }
+  if part.has_more {
+    loading()
+  }
+}
+
+fn names(
+  _ expense: Spliit.Group.Expense,
+  group: Spliit.Group.Group,
+) -> Array(Spliit.Group.Participant)
+= if Array.len(expense.paid_for) == Array.len(group.participants) && Array.len(group.participants) >= 4 {
+  [Spliit.Group.Participant { id: "", name: Spliit.Machine.t.expense_card.everyone }]
+} else {
+  Array.map(expense.paid_for, fn(s) => Spliit.Group.Participant { id: s.participant, name: Spliit.Group.name_of(s.participant, participants: group.participants) })
+}
+
+fn who_paid(
+  _ expense: Spliit.Group.Expense,
+) -> Text
+= if expense.amount > 0 {
+  Spliit.Machine.t.expense_card.paid_by
+} else {
+  Spliit.Machine.t.expense_card.received_by
+}
+
+view people(
+  group: Spliit.Group.Group,
+  expense: Spliit.Group.Expense,
+) -> View(m) content { Flow, Phrasing } = {
+  div(class: "text-xs text-muted-foreground") {
+    for piece in Spliit.Rich.pieces(Spliit.Rich.fill(who_paid(expense), name: "paidBy", value: Spliit.Group.name_of(expense.paid_by, participants: group.participants))) key piece.at {
+      match piece.tag {
+        "strong" => {
+          strong() {
+            text(piece.body)
+          }
+        },
+        "paidFor" => {
+          for person in names(expense, group: group) key person.id {
+            if person.id != first_id(expense) && person.id != "" {
+              ", "
+            }
+            strong() {
+              text(person.name)
+            }
+          }
+        },
+        _ => {
+          text(piece.body)
+        },
+      }
+    }
+  }
+}
+
+fn first_id(
+  _ expense: Spliit.Group.Expense,
+) -> Text
+= match Array.first(expense.paid_for) {
+  Some(s) => s.participant,
+  None => "",
+}
+
+-- What the expense means for the participant who uses this browser.
+struct Stake {
+  paid: Int,
+  owed: Int,
+}
+
+fn stake(
+  _ expense: Spliit.Group.Expense,
+  active: Text,
+) -> Option(Stake)
+= {
+  let is_in = expense.paid_by == active || Array.any(expense.paid_for, fn(s) => s.participant == active)
+  if is_in {
+    Some(
+      Stake {
+        paid: if expense.paid_by == active {
+          expense.amount
+        } else {
+          0
+        },
+        owed: Spliit.Split.share_of(participant: active, expense_id: expense.id, amount: expense.amount, mode: expense.mode, paid_for: expense.paid_for),
+      },
+    )
+  } else {
+    None
+  }
+}
+
+view stake_line(
+  group: Spliit.Group.Group,
+  expense: Spliit.Group.Expense,
+  active: Text,
+) -> View(m) content { Flow, Phrasing } = {
+  div(class: "text-xs text-muted-foreground") {
+    if active != "" && active != "None" {
+      match stake(expense, active: active) {
+        None => {
+          text(Spliit.Machine.t.expense_card.not_involved)
+        },
+        Some(s) => {
+          text(Spliit.Machine.t.expense_card.your_balance ++ " ")
+          span(
+            class: if s.paid - s.owed <= 1 {
+              "text-red-600 font-bold"
+            } else {
+              "text-green-600 font-bold"
+            },
+          ) {
+            text(money(s.paid - s.owed, group: group))
+          }
+          if s.paid > 0 && s.owed > 0 {
+            text(" (" ++ money(s.paid, group: group) ++ " - " ++ money(s.owed, group: group) ++ ")")
+          }
+        },
+      }
+    }
+  }
+}
+
+fn money(
+  _ amount: Int,
+  group: Spliit.Group.Group,
+) -> Text
+= Spliit.Money.show(amount, currency: Spliit.Machine.currency_of(group), locale: Spliit.Machine.locale)
+
+view card(
+  group: Spliit.Group.Group,
+  expense: Spliit.Group.Expense,
+  active: Text,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive, Embedded } = {
+  div(
+    data_testid: "expense-card",
+    data_expense_id: expense.id,
+    class: if expense.is_reimbursement {
+      "relative flex justify-between sm:mx-6 px-4 sm:rounded-lg sm:pr-2 sm:pl-4 py-4 text-sm cursor-pointer hover:bg-accent gap-1 items-stretch italic"
+    } else {
+      "relative flex justify-between sm:mx-6 px-4 sm:rounded-lg sm:pr-2 sm:pl-4 py-4 text-sm cursor-pointer hover:bg-accent gap-1 items-stretch"
+    },
+  ) {
+    Spliit.Icon.icon(of: Spliit.Category.icon(expense.category), look: ClassList.of("w-4 h-4 mr-2 mt-0.5 text-muted-foreground"))
+    div(class: "flex-1") {
+      div(class: "mb-1") {
+        text(expense.title)
+      }
+      people(group: group, expense: expense)
+      stake_line(group: group, expense: expense, active: active)
+    }
+    div(class: "flex flex-col justify-between items-end") {
+      div(
+        class: if expense.is_reimbursement {
+          "tabular-nums whitespace-nowrap italic"
+        } else {
+          "tabular-nums whitespace-nowrap font-bold"
+        },
+      ) {
+        text(money(expense.amount, group: group))
+      }
+      div(class: "text-xs text-muted-foreground") {}
+      div(class: "text-xs text-muted-foreground") {
+        text(Spliit.Day.show(expense.day, locale: Spliit.Machine.locale))
+      }
+    }
+    -- The link covers the whole card.
+    a(class: "cover self-center hidden sm:flex items-center justify-center text-primary h-10 w-10 rounded-md", aria_label: expense.title, href: to(Spliit.Routes.Route.EditExpense { id: group.id, expense: expense.id })) {
+      Spliit.Icon.icon(of: Spliit.Icon.Icon.ChevronRight, look: ClassList.of("w-4 h-4"))
+    }
+  }
+}
+
+-- Balances -----------------------------------------------------------------------------------------------------------
+fn net_of(
+  _ participant: Text,
+  balances: Array(Spliit.Split.Balance),
+) -> Int
+= match Array.find(balances, fn(b) => b.participant == participant) {
+  Some(found) => Spliit.Split.net(found),
+  None => 0,
+}
+
+-- The length of a bar: how large `amount` is beside the largest balance.
+fn width(
+  _ amount: Int,
+  balances: Array(Spliit.Split.Balance),
+) -> Text
+= {
+  let most = Array.fold(balances, init: 1, step: fn(acc, b) => Int.max(acc, Int.abs(Spliit.Split.net(b))))
+  Spliit.Money.plain(Int.abs(amount) * 10_000 / most, digits: 2) ++ "%"
+}
+
+pub view balance_cards(
+  page: Spliit.Group.Page,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Embedded } = {
+  div(class: "rounded-lg border bg-card text-card-foreground shadow-sm mb-4") {
+    div(class: "flex flex-col space-y-1.5 p-6") {
+      h3(class: "text-2xl font-semibold leading-none tracking-tight") {
+        text(Spliit.Machine.t.balances.title)
+      }
+      Spliit.Ui.hint(words: Spliit.Machine.t.balances.description)
+    }
+    div(class: "p-6 pt-0") {
+      div(class: "text-sm") {
+        for person in page.group.participants key person.id {
+          balance_row(page: page, person: person, amount: net_of(person.id, balances: page.balances))
+        }
+      }
+    }
+  }
+  div(class: "rounded-lg border bg-card text-card-foreground shadow-sm mb-4") {
+    div(class: "flex flex-col space-y-1.5 p-6") {
+      h3(class: "text-2xl font-semibold leading-none tracking-tight") {
+        text(Spliit.Machine.t.balances.reimbursements.title)
+      }
+      Spliit.Ui.hint(words: Spliit.Machine.t.balances.reimbursements.description)
+    }
+    div(class: "p-6 pt-0") {
+      if Array.len(Spliit.Split.transfers(page.balances)) == 0 {
+        p(class: "text-sm pb-6") {
+          text(Spliit.Machine.t.balances.reimbursements.no_imbursements)
+        }
+      } else {
+        div(class: "text-sm") {
+          for transfer in Spliit.Split.transfers(page.balances) key transfer.from ++ " " ++ transfer.to {
+            transfer_row(group: page.group, transfer: transfer)
+          }
+        }
+      }
+    }
+  }
+}
+
+view balance_row(
+  page: Spliit.Group.Page,
+  person: Spliit.Group.Participant,
+  amount: Int,
+) -> View(m) content { Flow, Phrasing } = {
+  if amount >= 0 {
+    div(data_testid: "balance-row", data_participant: person.name, class: "flex") {
+      div(class: "w-1/2 p-2 text-right") {
+        text(person.name)
+      }
+      div(class: "w-1/2 relative") {
+        div(class: "absolute inset-0 p-2 z-20") {
+          text(money(amount, group: page.group))
+        }
+        if amount != 0 {
+          div(class: "absolute top-1 h-7 z-10 bg-green-200 dark:bg-green-800 left-0 rounded-r-lg border border-green-300 dark:border-green-700", style_vars: { width: width(amount, balances: page.balances) }) {}
+        }
+      }
+    }
+  } else {
+    div(data_testid: "balance-row", data_participant: person.name, class: "flex flex-row-reverse") {
+      div(class: "w-1/2 p-2") {
+        text(person.name)
+      }
+      div(class: "w-1/2 relative text-right") {
+        div(class: "absolute inset-0 p-2 z-20") {
+          text(money(amount, group: page.group))
+        }
+        div(class: "absolute top-1 h-7 z-10 bg-red-200 dark:bg-red-800 right-0 rounded-l-lg border border-red-300 dark:border-red-700", style_vars: { width: width(amount, balances: page.balances) }) {}
+      }
+    }
+  }
+}
+
+view transfer_row(
+  group: Spliit.Group.Group,
+  transfer: Spliit.Split.Transfer,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive } = {
+  div(class: "py-4 flex justify-between", data_testid: "reimbursement-row", data_from: Spliit.Group.name_of(transfer.from, participants: group.participants), data_to: Spliit.Group.name_of(transfer.to, participants: group.participants)) {
+    div(class: "flex flex-col gap-1 items-start sm:flex-row sm:items-baseline sm:gap-4") {
+      div() {
+        Spliit.Ui.strong_text(template: Spliit.Machine.t.balances.reimbursements.owes |> Spliit.Rich.fill(name: "from", value: Spliit.Group.name_of(transfer.from, participants: group.participants)) |> Spliit.Rich.fill(name: "to", value: Spliit.Group.name_of(transfer.to, participants: group.participants)))
+      }
+      a(class: ClassList.join(Spliit.Ui.link_look, ClassList.of("-mx-4 -my-3")), href: to(Spliit.Routes.Route.CreateExpense { id: group.id, prefill: Some(Spliit.Routes.Prefill { from: transfer.from, to: transfer.to, amount: Int.to_text(transfer.amount) }) })) {
+        text(Spliit.Machine.t.balances.reimbursements.mark_as_paid)
+      }
+    }
+    div() {
+      text(money(transfer.amount, group: group))
+    }
+  }
+}

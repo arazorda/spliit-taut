@@ -1,11 +1,19 @@
 [package]
 name = "spliit"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2026"
 
 [dependencies]
-taut-sql-pg = { path = "../taut/packages/taut-sql-pg", version = "0.1.0" }
-taut-cron = { path = "../taut/packages/taut-cron", version = "0.1.0" }
-taut-prom = { path = "../taut/packages/taut-prom", version = "0.1.0" }
-taut-otel = { path = "../taut/packages/taut-otel", version = "0.1.0" }
-taut-ui-kit = { path = "../taut/packages/taut-ui-kit", version = "0.1.0" }
+taut-sql-pg = { path = "../../taut/packages/taut-sql-pg", version = "0.1.0" }
+taut-intl = { path = "../../taut/packages/taut-intl", version = "0.1.0" }
+
+[build]
+src_dir = "src"
+out_dir = "dist"
+main = "Spliit.Main"
+cache_dir = ".taut-cache"
+emit_package_json = true
+opt = true
+
+[test]
+runtime = "bun"

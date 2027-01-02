@@ -1,0 +1,132 @@
+-- Made by tools/generate.ts from the original. Do not edit.
+module Spliit.Category
+realm shared
+
+import Spliit.Icon
+import Spliit.Words
+
+pub struct Category {
+  id: Int,
+  grouping: Int,
+  icon: Spliit.Icon.Icon,
+}
+
+-- In the order of the original, one grouping after the other.
+pub let all: Array(Category) = [Category { id: 0, grouping: 0, icon: Spliit.Icon.Icon.Banknote }, Category { id: 1, grouping: 0, icon: Spliit.Icon.Icon.Banknote }, Category { id: 2, grouping: 1, icon: Spliit.Icon.Icon.FerrisWheel }, Category { id: 3, grouping: 1, icon: Spliit.Icon.Icon.Dices }, Category { id: 4, grouping: 1, icon: Spliit.Icon.Icon.Clapperboard }, Category { id: 5, grouping: 1, icon: Spliit.Icon.Icon.Music }, Category { id: 6, grouping: 1, icon: Spliit.Icon.Icon.Dumbbell }, Category { id: 7, grouping: 2, icon: Spliit.Icon.Icon.Utensils }, Category { id: 8, grouping: 2, icon: Spliit.Icon.Icon.Martini }, Category { id: 9, grouping: 2, icon: Spliit.Icon.Icon.ShoppingCart }, Category { id: 10, grouping: 2, icon: Spliit.Icon.Icon.Wine }, Category { id: 11, grouping: 3, icon: Spliit.Icon.Icon.Home }, Category { id: 12, grouping: 3, icon: Spliit.Icon.Icon.Plug }, Category { id: 13, grouping: 3, icon: Spliit.Icon.Icon.Armchair }, Category { id: 14, grouping: 3, icon: Spliit.Icon.Icon.Lamp }, Category { id: 15, grouping: 3, icon: Spliit.Icon.Icon.Wrench }, Category { id: 16, grouping: 3, icon: Spliit.Icon.Icon.Landmark }, Category { id: 17, grouping: 3, icon: Spliit.Icon.Icon.Cat }, Category { id: 18, grouping: 3, icon: Spliit.Icon.Icon.PiggyBank }, Category { id: 19, grouping: 3, icon: Spliit.Icon.Icon.Wrench }, Category { id: 20, grouping: 4, icon: Spliit.Icon.Icon.Baby }, Category { id: 21, grouping: 4, icon: Spliit.Icon.Icon.Shirt }, Category { id: 22, grouping: 4, icon: Spliit.Icon.Icon.LibraryBig }, Category { id: 23, grouping: 4, icon: Spliit.Icon.Icon.Gift }, Category { id: 24, grouping: 4, icon: Spliit.Icon.Icon.Landmark }, Category { id: 25, grouping: 4, icon: Spliit.Icon.Icon.Stethoscope }, Category { id: 26, grouping: 4, icon: Spliit.Icon.Icon.Banknote }, Category { id: 43, grouping: 4, icon: Spliit.Icon.Icon.HandHelping }, Category { id: 27, grouping: 5, icon: Spliit.Icon.Icon.Bus }, Category { id: 28, grouping: 5, icon: Spliit.Icon.Icon.Bike }, Category { id: 29, grouping: 5, icon: Spliit.Icon.Icon.Train }, Category { id: 30, grouping: 5, icon: Spliit.Icon.Icon.Car }, Category { id: 31, grouping: 5, icon: Spliit.Icon.Icon.Fuel }, Category { id: 32, grouping: 5, icon: Spliit.Icon.Icon.Hotel }, Category { id: 33, grouping: 5, icon: Spliit.Icon.Icon.ParkingMeter }, Category { id: 34, grouping: 5, icon: Spliit.Icon.Icon.Plane }, Category { id: 35, grouping: 5, icon: Spliit.Icon.Icon.CarTaxiFront }, Category { id: 36, grouping: 6, icon: Spliit.Icon.Icon.Banknote }, Category { id: 37, grouping: 6, icon: Spliit.Icon.Icon.Eraser }, Category { id: 38, grouping: 6, icon: Spliit.Icon.Icon.PlugZap }, Category { id: 39, grouping: 6, icon: Spliit.Icon.Icon.ThermometerSun }, Category { id: 40, grouping: 6, icon: Spliit.Icon.Icon.Trash }, Category { id: 41, grouping: 6, icon: Spliit.Icon.Icon.Phone }, Category { id: 42, grouping: 6, icon: Spliit.Icon.Icon.CupSoda }]
+
+pub let groupings: Array(Int) = [0, 1, 2, 3, 4, 5, 6]
+
+pub fn grouping_name(
+  _ grouping: Int,
+  t: Spliit.Words.Words,
+) -> Text
+= match grouping {
+  1 => t.categories.entertainment.heading,
+  2 => t.categories.food_and_drink.heading,
+  3 => t.categories.home.heading,
+  4 => t.categories.life.heading,
+  5 => t.categories.transportation.heading,
+  6 => t.categories.utilities.heading,
+  _ => t.categories.uncategorized.heading,
+}
+
+pub fn name(
+  _ id: Int,
+  t: Spliit.Words.Words,
+) -> Text
+= match id {
+  1 => t.categories.uncategorized.payment,
+  2 => t.categories.entertainment.entertainment,
+  3 => t.categories.entertainment.games,
+  4 => t.categories.entertainment.movies,
+  5 => t.categories.entertainment.music,
+  6 => t.categories.entertainment.sports,
+  7 => t.categories.food_and_drink.food_and_drink,
+  8 => t.categories.food_and_drink.dining_out,
+  9 => t.categories.food_and_drink.groceries,
+  10 => t.categories.food_and_drink.liquor,
+  11 => t.categories.home.home,
+  12 => t.categories.home.electronics,
+  13 => t.categories.home.furniture,
+  14 => t.categories.home.household_supplies,
+  15 => t.categories.home.maintenance,
+  16 => t.categories.home.mortgage,
+  17 => t.categories.home.pets,
+  18 => t.categories.home.rent,
+  19 => t.categories.home.services,
+  20 => t.categories.life.childcare,
+  21 => t.categories.life.clothing,
+  22 => t.categories.life.education,
+  23 => t.categories.life.gifts,
+  24 => t.categories.life.insurance,
+  25 => t.categories.life.medical_expenses,
+  26 => t.categories.life.taxes,
+  27 => t.categories.transportation.transportation,
+  28 => t.categories.transportation.bicycle,
+  29 => t.categories.transportation.bus_train,
+  30 => t.categories.transportation.car,
+  31 => t.categories.transportation.gas_fuel,
+  32 => t.categories.transportation.hotel,
+  33 => t.categories.transportation.parking,
+  34 => t.categories.transportation.plane,
+  35 => t.categories.transportation.taxi,
+  36 => t.categories.utilities.utilities,
+  37 => t.categories.utilities.cleaning,
+  38 => t.categories.utilities.electricity,
+  39 => t.categories.utilities.heat_gas,
+  40 => t.categories.utilities.trash,
+  41 => t.categories.utilities.tv_phone_internet,
+  42 => t.categories.utilities.water,
+  43 => t.categories.life.donation,
+  _ => t.categories.uncategorized.general,
+}
+
+pub fn icon(
+  _ id: Int,
+) -> Spliit.Icon.Icon
+= match id {
+  1 => Spliit.Icon.Icon.Banknote,
+  2 => Spliit.Icon.Icon.FerrisWheel,
+  3 => Spliit.Icon.Icon.Dices,
+  4 => Spliit.Icon.Icon.Clapperboard,
+  5 => Spliit.Icon.Icon.Music,
+  6 => Spliit.Icon.Icon.Dumbbell,
+  7 => Spliit.Icon.Icon.Utensils,
+  8 => Spliit.Icon.Icon.Martini,
+  9 => Spliit.Icon.Icon.ShoppingCart,
+  10 => Spliit.Icon.Icon.Wine,
+  11 => Spliit.Icon.Icon.Home,
+  12 => Spliit.Icon.Icon.Plug,
+  13 => Spliit.Icon.Icon.Armchair,
+  14 => Spliit.Icon.Icon.Lamp,
+  15 => Spliit.Icon.Icon.Wrench,
+  16 => Spliit.Icon.Icon.Landmark,
+  17 => Spliit.Icon.Icon.Cat,
+  18 => Spliit.Icon.Icon.PiggyBank,
+  19 => Spliit.Icon.Icon.Wrench,
+  20 => Spliit.Icon.Icon.Baby,
+  21 => Spliit.Icon.Icon.Shirt,
+  22 => Spliit.Icon.Icon.LibraryBig,
+  23 => Spliit.Icon.Icon.Gift,
+  24 => Spliit.Icon.Icon.Landmark,
+  25 => Spliit.Icon.Icon.Stethoscope,
+  26 => Spliit.Icon.Icon.Banknote,
+  27 => Spliit.Icon.Icon.Bus,
+  28 => Spliit.Icon.Icon.Bike,
+  29 => Spliit.Icon.Icon.Train,
+  30 => Spliit.Icon.Icon.Car,
+  31 => Spliit.Icon.Icon.Fuel,
+  32 => Spliit.Icon.Icon.Hotel,
+  33 => Spliit.Icon.Icon.ParkingMeter,
+  34 => Spliit.Icon.Icon.Plane,
+  35 => Spliit.Icon.Icon.CarTaxiFront,
+  36 => Spliit.Icon.Icon.Banknote,
+  37 => Spliit.Icon.Icon.Eraser,
+  38 => Spliit.Icon.Icon.PlugZap,
+  39 => Spliit.Icon.Icon.ThermometerSun,
+  40 => Spliit.Icon.Icon.Trash,
+  41 => Spliit.Icon.Icon.Phone,
+  42 => Spliit.Icon.Icon.CupSoda,
+  43 => Spliit.Icon.Icon.HandHelping,
+  _ => Spliit.Icon.Icon.Banknote,
+}

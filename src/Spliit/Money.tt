@@ -1,0 +1,184 @@
+-- Amounts are whole numbers of the smallest unit of a currency: 1234 is $12.34, or ¥1234.
+module Spliit.Money
+realm shared
+
+import Core.Array
+import Core.Int
+import Core.Option
+import Core.Text
+import TautIntl.Show
+
+pub struct Currency {
+  code: Text,
+  name: Text,
+  symbol: Text,
+  digits: TautIntl.Show.Digits,
+}
+
+-- The same limit as the original: ten million with two decimals.
+pub domain Minor = Int in -1_000_000_000..=1_000_000_000
+
+-- Sums over a whole group.
+pub domain Total = Int in -1_000_000_000_000_000..=1_000_000_000_000_000
+
+pub fn show(
+  _ minor: Int,
+  currency: Currency,
+  locale: Text,
+) -> Text
+= if Text.is_empty(currency.code) {
+  TautIntl.Show.money_with(locale: locale, symbol: currency.symbol, digits: currency.digits, minor: minor)
+} else {
+  TautIntl.Show.money(locale: locale, currency: currency.code, digits: currency.digits, minor: minor)
+}
+
+fn is_digit(
+  _ c: Int,
+) -> Bool
+= c >= 48 && c <= 57
+
+-- What can be part of a number in `raw`: digits, a minus in front, and one point. With `digits`, no more decimals than that.
+-- The comma counts as a point.
+pub fn clean(
+  _ raw: Text,
+  digits: Option(TautIntl.Show.Digits),
+) -> Text
+= {
+  let trimmed = Text.trim_start(raw)
+  let sign = if Text.starts_with(trimmed, "-") {
+    "-"
+  } else {
+    ""
+  }
+  let parts = Text.split(Text.replace_all(trimmed, ",", "."), ".")
+  let whole = only_digits(Array.get(parts, 0))
+  let rest = only_digits(Text.join(Array.drop(parts, 1), ""))
+  match digits {
+    None => if Array.len(parts) > 1 {
+      sign ++ whole ++ "." ++ rest
+    } else {
+      sign ++ whole
+    },
+    Some(limit) => if Array.len(parts) > 1 && TautIntl.Show.Digits.to_int(limit) > 0 {
+      sign ++ whole ++ "." ++ Text.from_scalars(Array.take(Text.scalars(rest), TautIntl.Show.Digits.to_int(limit)))
+    } else {
+      sign ++ whole
+    },
+  }
+}
+
+fn only_digits(
+  _ raw: Text,
+) -> Text
+= Text.from_scalars(Array.filter(Text.scalars(raw), fn(c) => is_digit(c)))
+
+-- Reads what `clean` leaves. An empty text is no amount, and more than `digits` decimals are none either.
+pub fn parse(
+  _ raw: Text,
+  digits: TautIntl.Show.Digits,
+) -> Option(Minor)
+= {
+  let is_negative = Text.starts_with(raw, "-")
+  let body = if is_negative {
+    Text.replace_all(raw, "-", "")
+  } else {
+    raw
+  }
+  let parts = Text.split(body, ".")
+  let whole = Array.get(parts, 0)
+  let rest = if Array.len(parts) > 1 {
+    Array.get(parts, 1)
+  } else {
+    ""
+  }
+  let missing = TautIntl.Show.Digits.to_int(digits) - Text.scalar_count(rest)
+  if Array.len(parts) > 2 || missing < 0 || Text.scalar_count(whole) > 10 || Text.is_empty(whole ++ rest) {
+    None
+  } else {
+    match Int.parse("0" ++ whole ++ rest ++ Text.repeat("0", missing)) {
+      Some(n) => if n >= 0 && n <= 1_000_000_000 {
+        Some(
+          Minor.from_int(
+            if is_negative {
+              -n
+            } else {
+              n
+            },
+          ),
+        )
+      } else {
+        None
+      },
+      None => None,
+    }
+  }
+}
+
+-- 1250 with two decimals is "12.5" and 1200 is "12", as the original puts it into a form.
+pub fn plain(
+  _ minor: Int,
+  digits: TautIntl.Show.Digits,
+) -> Text
+= {
+  let exact = fixed(minor, digits: digits)
+  if Text.contains(exact, ".") {
+    let whole = Text.split(exact, ".")
+    let rest = without_zeros(Array.get(whole, 1))
+    if Text.is_empty(rest) {
+      Array.get(whole, 0)
+    } else {
+      Array.get(whole, 0) ++ "." ++ rest
+    }
+  } else {
+    exact
+  }
+}
+
+fn without_zeros(
+  _ digits: Text,
+) -> Text
+= {
+  let chars = Text.scalars(digits)
+  let kept = Array.fold(
+    chars,
+    init: (0, 0),
+    step: fn(acc, c) => (
+      acc.0 + 1,
+      if c == 48 {
+        acc.1
+      } else {
+        acc.0 + 1
+      },
+    ),
+  )
+  Text.from_scalars(Array.take(chars, kept.1))
+}
+
+-- 1250 with two decimals is "12.50".
+pub fn fixed(
+  _ minor: Int,
+  digits: TautIntl.Show.Digits,
+) -> Text
+= {
+  let places = TautIntl.Show.Digits.to_int(digits)
+  let size = Int.abs(minor)
+  let sign = if minor < 0 {
+    "-"
+  } else {
+    ""
+  }
+  if places == 0 {
+    sign ++ Int.to_text(size)
+  } else {
+    let unit = Int.pow(10, exponent: places)
+    sign ++ Int.to_text(size / unit) ++ "." ++ Text.pad_start_scalars(Int.to_text(size % unit), places, "0")
+  }
+}
+
+test "only what belongs to a number stays" = Array.map(["12,345", "-1.2.3", "a5b", " -7", "3."], fn(raw) => clean(raw, digits: Some(2))) == ["12.34", "-1.23", "5", "-7", "3."]
+
+test "no decimals" = clean("12.5", digits: Some(0)) == "12"
+
+test "amounts are read" = Array.map(["12.34", "90", "-1.5", "3.", ".5", "", "-", "1.234", "99999999999"], fn(raw) => parse(raw, digits: 2)) == [Some(1_234), Some(9_000), Some(-150), Some(300), Some(50), None, None, None, None]
+
+test "amounts are written" = Array.map([1_234, 1_250, 1_200, -5, 0], fn(n) => plain(n, digits: 2)) == ["12.34", "12.5", "12", "-0.05", "0"] && fixed(1_200, digits: 2) == "12.00" && plain(1_200, digits: 0) == "1200"

@@ -1,0 +1,353 @@
+module Spliit.Server
+realm server
+
+import Core.Array
+import Core.Option
+import Core.Text
+import Core.Time
+import Spliit.Api
+import Spliit.Day
+import Spliit.Group
+import Spliit.Id
+import Spliit.Machine
+import Spliit.Routes
+import Spliit.Sheet
+import Spliit.Store
+import Spliit.Tables
+import Std.Clock
+import Std.Host.Server
+import Std.HttpServer
+import Std.Log
+import Std.Random
+import Std.Sql
+import Std.SqlAsync
+import Std.Ui.Route
+import Std.Ui.Router
+import TautPg.Driver
+
+-- `Spliit.Main` opens this pool once, before the server starts.
+pub let pool: Text = "main"
+
+-- The visitor gets a short answer, and the log the reason.
+fn refused(
+  _ why: Std.Sql.SqlError,
+) -> Spliit.Api.Refused
+  uses { Host }
+= {
+  let text = Std.Sql.error_text(why)
+  with_layer(Std.Host.Server.LiveLog, fn() => Std.Log.Log.err(message: "The database refused a request", fields: [Std.Log.LogField.Str("reason", text)]))
+  match why {
+    Std.Sql.SqlError.ConstraintViolation(_) => Spliit.Api.Refused.Invalid,
+    Std.Sql.SqlError.ReadOnlyViolation(_) | Std.Sql.SqlError.SyntaxError(_) | Std.Sql.SqlError.Decode(_) | Std.Sql.SqlError.NotFound | Std.Sql.SqlError.MultipleRows(_) | Std.Sql.SqlError.TransactionError(_) | Std.Sql.SqlError.MigrationTampered(_, _) | Std.Sql.SqlError.MigrationMissing(_, _) | Std.Sql.SqlError.MigrationError(_) | Std.Sql.SqlError.DriverError(_) => Spliit.Api.Refused.Unavailable,
+  }
+}
+
+fn on_db(
+  body: fn() -> a fails Std.Sql.SqlError uses { Std.SqlAsync.AsyncDb, Async, ..e },
+) -> a
+  fails Spliit.Api.Refused
+  uses { Host, Async, ..e }
+= try {
+  TautPg.Driver.with_live_pg(adapter_name: pool, body: fn() => body().await?).await?
+} catch {
+  why => fail refused(why),
+}
+
+-- Makes the tables that are missing.
+pub fn prepare() -> Bool
+  uses { Host, Async, Write }
+= try {
+  on_db(body: fn() => Std.SqlAsync.migrate(migrations: Spliit.Tables.all).await?).await?
+  true
+} catch {
+  Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => false,
+}
+
+fn fresh_id() -> Text
+  fails Spliit.Api.Refused
+  uses { Host }
+= match with_layer(Std.Host.Server.LiveRandom, fn() => Outcome.attempt(fn() => Spliit.Id.fresh()?)) {
+  Ok(id) => id,
+  Fail(_why) => fail Spliit.Api.Refused.Unavailable,
+}
+
+fn page_of(
+  id: Text,
+) -> Spliit.Group.Page
+  fails Spliit.Api.Refused
+  uses { Host, Async, Write }
+= match current(id: id, expense: "").await? {
+  Some(page) => page,
+  None => fail Spliit.Api.Refused.Unknown,
+}
+
+-- The page of a group, with every repeated expense whose day has come.
+fn current(
+  id: Text,
+  expense: Text,
+) -> Option(Spliit.Group.Page)
+  fails Spliit.Api.Refused
+  uses { Host, Async, Write }
+= {
+  let found = on_db(body: fn() => Spliit.Store.page(id: id, expense_id: expense).await?).await?
+  match found {
+    None => None,
+    Some(page) => if page.is_due {
+      on_db(
+        body: fn() => {
+          Spliit.Store.catch_up(group_id: id).await?
+          Spliit.Store.page(id: id, expense_id: expense).await?
+        },
+      ).await?
+    } else {
+      found
+    },
+  }
+}
+
+pub remote fn catch_up(
+  id: Text,
+) -> Spliit.Group.Page
+  fails { Spliit.Api.Refused }
+  uses { Async, Host, Write }
+= page_of(id: id).await?
+
+pub remote fn group_page(
+  id: Text,
+  expense: Text,
+) -> Option(Spliit.Group.Page)
+  fails { Spliit.Api.Refused }
+  uses { Async, Host }
+= on_db(body: fn() => Spliit.Store.page(id: id, expense_id: expense).await?).await?
+
+pub remote fn more_expenses(
+  group: Text,
+  filter: Text,
+  offset: Int,
+) -> Spliit.Group.Part
+  fails { Spliit.Api.Refused }
+  uses { Async, Host }
+= if offset < 0 || offset > 1_000_000 || Text.utf16_len(filter) > 200 {
+  fail Spliit.Api.Refused.Invalid
+} else {
+  on_db(body: fn() => Spliit.Store.part(group_id: group, filter: filter, offset: offset).await?).await?
+}
+
+fn checked_group(
+  input: Spliit.Group.GroupInput,
+) -> Unit
+  fails Spliit.Api.Refused
+= {
+  let count = Array.len(input.participants)
+  if Array.len(Spliit.Group.faults(input)) > 0 || count == 0 || count > 100 || Text.utf16_len(input.information) > 10_000 {
+    fail Spliit.Api.Refused.Invalid
+  }
+}
+
+pub remote fn update_group(
+  group: Text,
+  by: Text,
+  input: Spliit.Group.GroupInput,
+) -> Spliit.Group.Page
+  fails { Spliit.Api.Refused }
+  uses { Async, Host, Write }
+= {
+  checked_group(input: input)?
+  let ids = Array.try_map(
+    input.participants,
+    fn(p) => if Text.is_empty(p.id) {
+      fresh_id()?
+    } else {
+      p.id
+    },
+  )?
+  page_after(group: group, is_done: on_db(body: fn() => Spliit.Store.change_group(id: group, by: by, ids: ids, input: input).await?).await?).await?
+}
+
+pub remote fn group_cards(
+  seen: Array(Spliit.Group.Seen),
+) -> Array(Spliit.Group.Card)
+  fails { Spliit.Api.Refused }
+  uses { Async, Host }
+= if Array.len(seen) > Spliit.Group.most_cards {
+  fail Spliit.Api.Refused.Invalid
+} else if Array.len(seen) == 0 {
+  []
+} else {
+  on_db(body: fn() => Spliit.Store.cards(seen: seen).await?).await?
+}
+
+pub remote fn activities(
+  group: Text,
+  offset: Int,
+) -> Spliit.Group.Log
+  fails { Spliit.Api.Refused }
+  uses { Async, Host }
+= if offset < 0 || offset > 1_000_000 {
+  fail Spliit.Api.Refused.Invalid
+} else {
+  on_db(body: fn() => Spliit.Store.activities(group_id: group, offset: offset).await?).await?
+}
+
+pub remote fn create_group(
+  input: Spliit.Group.GroupInput,
+) -> Spliit.Group.Page
+  fails { Spliit.Api.Refused }
+  uses { Async, Host, Write }
+= {
+  checked_group(input: input)?
+  let id = fresh_id()?
+  let ids = Array.try_map(input.participants, fn(_name) => fresh_id()?)?
+  on_db(body: fn() => Spliit.Store.add_group(id: id, ids: ids, input: input).await?).await?
+  page_of(id: id).await?
+}
+
+fn checked(
+  input: Spliit.Group.ExpenseInput,
+) -> Unit
+  fails Spliit.Api.Refused
+= if !Spliit.Group.is_valid(input) {
+  fail Spliit.Api.Refused.Invalid
+}
+
+fn page_after(
+  group: Text,
+  is_done: Bool,
+) -> Spliit.Group.Page
+  fails Spliit.Api.Refused
+  uses { Host, Async, Write }
+= if is_done {
+  page_of(id: group).await?
+} else {
+  fail Spliit.Api.Refused.Invalid
+}
+
+-- The browser makes up the id. When an answer got lost and the form is sent again, the expense is there already:
+-- then it gets what the form says now, and there is still one of it.
+pub remote fn create_expense(
+  group: Text,
+  by: Text,
+  input: Spliit.Group.ExpenseInput,
+) -> Spliit.Group.Page
+  fails { Spliit.Api.Refused }
+  uses { Async, Host, Write }
+= {
+  checked(input: input)?
+  let is_done = on_db(body: fn() => Spliit.Store.add_expense(group_id: group, by: by, input: input).await? || Spliit.Store.change_expense(group_id: group, by: by, input: input).await?).await?
+  page_after(group: group, is_done: is_done).await?
+}
+
+pub remote fn update_expense(
+  group: Text,
+  by: Text,
+  input: Spliit.Group.ExpenseInput,
+) -> Spliit.Group.Page
+  fails { Spliit.Api.Refused }
+  uses { Async, Host, Write }
+= {
+  checked(input: input)?
+  page_after(group: group, is_done: on_db(body: fn() => Spliit.Store.change_expense(group_id: group, by: by, input: input).await?).await?).await?
+}
+
+pub remote fn delete_expense(
+  group: Text,
+  by: Text,
+  expense: Text,
+) -> Spliit.Group.Page
+  fails { Spliit.Api.Refused }
+  uses { Async, Host, Write }
+= {
+  let _ = on_db(body: fn() => Spliit.Store.remove_expense(group_id: group, by: by, expense_id: expense).await?).await?
+  page_of(id: group).await?
+}
+
+pub export fn taut_get_routes() -> Array(Std.HttpServer.GetRoute)
+= [Std.HttpServer.GetRoute.Raw { path: "/groups/{id}/expenses/export/json", handler: "json_file" }, Std.HttpServer.GetRoute.Raw { path: "/groups/{id}/expenses/export/csv", handler: "csv_file" }, Std.HttpServer.GetRoute.App { path: "/*", handler: "site_page", app: "Spliit.Client.Site" }]
+
+fn today() -> Spliit.Day.Day
+  uses { Host }
+= with_layer(Std.Host.Server.LiveClock, fn() => Spliit.Day.of_ms(Core.Time.instant_to_ms(t: Std.Clock.Clock.now())))
+
+fn id_of(
+  _ request: Std.HttpServer.PageRequest,
+) -> Text
+= match Array.find(request.params, fn(p) => p.name == "id") {
+  Some(found) => found.value,
+  None => "",
+}
+
+fn file(
+  name: Text,
+  kind: Text,
+  body: Option(Text),
+) -> Std.HttpServer.TextResponse
+= match body {
+  Some(words) => Std.HttpServer.TextResponse { status: 200, headers: [Std.HttpServer.Field { name: "Content-Type", value: kind }, Std.HttpServer.Field { name: "Content-Disposition", value: Spliit.Sheet.disposition(name, encoded: Std.Ui.Route.encode(name, keep: "-_.")) }], body: words },
+  None => Std.HttpServer.TextResponse { status: 404, headers: [Std.HttpServer.Field { name: "Content-Type", value: "application/json" }], body: "{\"error\":\"Invalid group ID\"}" },
+}
+
+fn broken_file() -> Std.HttpServer.TextResponse
+= Std.HttpServer.TextResponse { status: 503, headers: [Std.HttpServer.Field { name: "Content-Type", value: "application/json" }], body: "{\"error\":\"The database could not be reached\"}" }
+
+pub export fn json_file(
+  request: Std.HttpServer.PageRequest,
+) -> Std.HttpServer.TextResponse
+  uses { Host, Async }
+= try {
+  let body = on_db(body: fn() => Spliit.Store.whole(id: id_of(request)).await?).await?
+  file(name: "Spliit Export - " ++ Spliit.Day.iso(today()) ++ ".json", kind: "application/json", body: body)
+} catch {
+  Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => broken_file(),
+}
+
+pub export fn csv_file(
+  request: Std.HttpServer.PageRequest,
+) -> Std.HttpServer.TextResponse
+  uses { Host, Async }
+= try {
+  let found = on_db(body: fn() => Spliit.Store.everything(id: id_of(request)).await?).await?
+  let name = match found {
+    Some(all) => all.0.name,
+    None => "",
+  }
+  file(name: "Spliit Export - " ++ name ++ " - " ++ Spliit.Day.iso(today()) ++ ".csv", kind: "text/csv; charset=utf-8", body: Option.map(found, f: fn(all) => Spliit.Sheet.csv(group: all.0, expenses: all.1)))
+} catch {
+  Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => broken_file(),
+}
+
+-- The entries that the page shows at once when it opens on the activity.
+fn log_for(
+  route: Spliit.Routes.Route,
+  id: Text,
+) -> Option(Spliit.Group.Log)
+  fails Spliit.Api.Refused
+  uses { Host, Async }
+= if Spliit.Routes.is_activity(route) {
+  Some(on_db(body: fn() => Spliit.Store.activities(group_id: id, offset: 0).await?).await?)
+} else {
+  None
+}
+
+pub export fn site_page(
+  request: Std.HttpServer.PageRequest,
+) -> Std.HttpServer.AppPage(Spliit.Machine.Start)
+  uses { Host, Async, Write }
+= {
+  let query = Array.map(request.query, fn(field) => (field.name, field.value))
+  let route = Option.with_default(Spliit.Routes.parse(url: Std.Ui.Router.UrlPath { path: request.path, query: query, hash: "" }), default: Spliit.Routes.Route.Missing(request.path))
+  let start = Spliit.Machine.Start { route: route, today: today(), page: None, log: None, is_broken: false }
+  match Spliit.Routes.group_id(route) {
+    None => match route {
+      Spliit.Routes.Route.Missing(_) => Std.HttpServer.AppPage.Missing(start),
+      Spliit.Routes.Route.Home | Spliit.Routes.Route.Groups | Spliit.Routes.Route.CreateGroup | Spliit.Routes.Route.Group { .. } | Spliit.Routes.Route.CreateExpense { .. } | Spliit.Routes.Route.EditExpense { .. } => Std.HttpServer.AppPage.Show(start),
+    },
+    Some(id) => try {
+      match current(id: id, expense: Spliit.Routes.expense_id(route)).await? {
+        Some(page) => Std.HttpServer.AppPage.Show(Spliit.Machine.Start { ..start, page: Some(page), log: log_for(route: route, id: id).await? }),
+        None => Std.HttpServer.AppPage.Missing(start),
+      }
+    } catch {
+      Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => Std.HttpServer.AppPage.Show(Spliit.Machine.Start { ..start, is_broken: true }),
+    },
+  }
+}

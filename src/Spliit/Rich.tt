@@ -1,0 +1,57 @@
+-- The texts of the original mark parts with tags: "Paid by <strong>{paidBy}</strong> for <paidFor></paidFor>".
+module Spliit.Rich
+realm shared
+
+import Core.Array
+import Core.Option
+import Core.Text
+
+-- `tag` is "" for plain text.
+pub struct Piece {
+  at: Int,
+  tag: Text,
+  body: Text,
+}
+
+pub fn pieces(
+  _ template: Text,
+) -> Array(Piece)
+= Array.filter(
+  Array.fold(
+    Text.split(template, "<"),
+    init: [],
+    step: fn(acc, chunk) => {
+      let at = Array.len(acc)
+      Array.push(
+        acc,
+        value: match Text.split_once(chunk, ">") {
+          Some((tag, body)) => if Text.starts_with(tag, "/") {
+            Piece { at: at, tag: "", body: body }
+          } else {
+            Piece { at: at, tag: tag, body: body }
+          },
+          None => Piece { at: at, tag: "", body: chunk },
+        },
+      )
+    },
+  ),
+  fn(p) => !Text.is_empty(p.tag) || !Text.is_empty(p.body),
+)
+
+pub fn fill(
+  _ template: Text,
+  name: Text,
+  value: Text,
+) -> Text
+= Text.replace_all(template, "{" ++ name ++ "}", value)
+
+-- The pieces with values in them. A "<" in a value is only a sign.
+pub fn told(
+  _ template: Text,
+  values: Array((Text, Text)),
+) -> Array(Piece)
+= Array.map(pieces(template), fn(p) => Piece { ..p, body: Array.fold(values, init: p.body, step: fn(acc, v) => fill(acc, name: v.0, value: v.1)) })
+
+test "a sign in a value" = told("<em>{expense}</em> by", values: [("expense", "a <b")]) == [Piece { at: 1, tag: "em", body: "a <b" }, Piece { at: 2, tag: "", body: " by" }]
+
+test "tags" = pieces("Paid by <strong>{paidBy}</strong> for <paidFor></paidFor>") == [Piece { at: 0, tag: "", body: "Paid by " }, Piece { at: 1, tag: "strong", body: "{paidBy}" }, Piece { at: 2, tag: "", body: " for " }, Piece { at: 3, tag: "paidFor", body: "" }]

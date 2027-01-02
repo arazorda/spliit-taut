@@ -1,0 +1,439 @@
+module Spliit.ExpenseForm
+realm shared
+
+import Core.Array
+import Core.Int
+import Core.Option
+import Core.Text
+import Spliit.Draft
+import Spliit.Group
+import Spliit.Icon
+import Spliit.Machine
+import Spliit.Money
+import Spliit.Picker
+import Spliit.Rich
+import Spliit.Routes
+import Spliit.Split
+import Spliit.Ui
+import Spliit.Words
+import Std.Ui.Route
+
+-- The words that differ between an expense and an income.
+struct Terms {
+  title: Text,
+  title_label: Text,
+  title_placeholder: Text,
+  title_about: Text,
+  date_label: Text,
+  date_about: Text,
+  currency_label: Text,
+  currency_about: Text,
+  category_about: Text,
+  payer_label: Text,
+  payer_about: Text,
+  paid_for: Text,
+  paid_for_about: Text,
+  mode_about: Text,
+}
+
+fn heading(
+  is_edit: Bool,
+  edit: Text,
+  create: Text,
+) -> Text
+= if is_edit {
+  edit
+} else {
+  create
+}
+
+fn terms(
+  is_income: Bool,
+  is_edit: Bool,
+) -> Terms
+= if is_income {
+  let w = Spliit.Machine.t.expense_form.income
+  Terms { title: heading(is_edit: is_edit, edit: w.edit, create: w.create), title_label: w.title_field.label, title_placeholder: w.title_field.placeholder, title_about: w.title_field.description, date_label: w.date_field.label, date_about: w.date_field.description, currency_label: w.currency_field.label, currency_about: w.currency_field.description, category_about: w.category_field_description, payer_label: w.paid_by_field.label, payer_about: w.paid_by_field.description, paid_for: w.paid_for.title, paid_for_about: w.paid_for.description, mode_about: w.split_mode_description }
+} else {
+  let w = Spliit.Machine.t.expense_form.expense
+  Terms { title: heading(is_edit: is_edit, edit: w.edit, create: w.create), title_label: w.title_field.label, title_placeholder: w.title_field.placeholder, title_about: w.title_field.description, date_label: w.date_field.label, date_about: w.date_field.description, currency_label: w.currency_field.label, currency_about: w.currency_field.description, category_about: w.category_field_description, payer_label: w.paid_by_field.label, payer_about: w.paid_by_field.description, paid_for: w.paid_for.title, paid_for_about: w.paid_for.description, mode_about: w.split_mode_description }
+}
+
+-- "The amounts add up to {sum}, {difference} {direction, select, over {more} other {less}} than …": takes the branch of `direction`.
+fn choose(
+  _ template: Text,
+  is_over: Bool,
+) -> Text
+= match Text.split_once(template, "{direction, select, ") {
+  None => template,
+  Some((before, rest)) => match Text.split_once(rest, "}}") {
+    None => template,
+    Some((branches, after)) => before ++ branch(
+      branches ++ "}",
+      name: if is_over {
+        "over"
+      } else {
+        "other"
+      },
+    ) ++ after,
+  },
+}
+
+fn branch(
+  _ branches: Text,
+  name: Text,
+) -> Text
+= match Text.split_once(" " ++ branches, " " ++ name ++ " {") {
+  None => "",
+  Some((_before, rest)) => match Text.split_once(rest, "}") {
+    None => rest,
+    Some((words, _after)) => words,
+  },
+}
+
+test "the branch of a text" = choose("a {direction, select, over {more} other {less}} than", is_over: true) == "a more than" && choose("a {direction, select, over {more} other {less}} than", is_over: false) == "a less than"
+
+fn percent(
+  _ hundredths: Int,
+) -> Text
+= Spliit.Money.plain(hundredths, digits: 2)
+
+fn note_of(
+  _ problem: Spliit.Draft.Problem,
+  draft: Spliit.Draft.Draft,
+  currency: Spliit.Money.Currency,
+) -> Text
+= {
+  let w = Spliit.Machine.t.schema_errors
+  let total = Spliit.Draft.total_of(Spliit.Draft.shares(draft, digits: currency.digits))
+  let amount = Spliit.Draft.minor_of(draft.amount, digits: currency.digits)
+  match problem {
+    Spliit.Draft.Problem.TitleShort => w.min2,
+    Spliit.Draft.Problem.TitleLong => w.max200,
+    Spliit.Draft.Problem.NoDay | Spliit.Draft.Problem.NoNumber => w.invalid_number,
+    Spliit.Draft.Problem.AmountZero => w.amount_not_zero,
+    Spliit.Draft.Problem.AmountBig => w.amount_ten_million,
+    Spliit.Draft.Problem.NoPayer => w.paid_by_required,
+    Spliit.Draft.Problem.NobodyPaidFor => w.paid_for_min1,
+    Spliit.Draft.Problem.NoShares => w.no_zero_shares,
+    Spliit.Draft.Problem.NotesLong => w.max5000,
+    Spliit.Draft.Problem.PercentageSum => choose(w.percentage_sum, is_over: total > 10_000) |> Spliit.Rich.fill(name: "sum", value: percent(total)) |> Spliit.Rich.fill(name: "difference", value: percent(Int.abs(total - 10_000))),
+    Spliit.Draft.Problem.AmountSum => choose(w.amount_sum, is_over: total > amount) |> Spliit.Rich.fill(name: "sum", value: Spliit.Money.show(total, currency: currency, locale: Spliit.Machine.locale)) |> Spliit.Rich.fill(name: "amount", value: Spliit.Money.show(amount, currency: currency, locale: Spliit.Machine.locale)) |> Spliit.Rich.fill(name: "difference", value: Spliit.Money.show(Int.abs(total - amount), currency: currency, locale: Spliit.Machine.locale)),
+  }
+}
+
+-- Everything that the views below need, worked out once.
+struct Sheet {
+  draft: Spliit.Draft.Draft,
+  group: Spliit.Group.Group,
+  currency: Spliit.Money.Currency,
+  words: Terms,
+  faults: Array(Spliit.Draft.Fault),
+  id: Text,
+}
+
+fn sheet_of(
+  state: Spliit.Machine.State,
+  group: Spliit.Group.Group,
+  draft: Spliit.Draft.Draft,
+) -> Sheet
+= {
+  let currency = Spliit.Machine.currency_of(group)
+  Sheet { draft: draft, group: group, currency: currency, words: terms(is_income: Spliit.Draft.is_income(draft), is_edit: is_old(state)), faults: Spliit.Draft.shown(draft, digits: currency.digits), id: Spliit.Machine.draft_id(state) }
+}
+
+fn note_at(
+  _ sheet: Sheet,
+  place: Spliit.Draft.Place,
+) -> Option(Text)
+= Option.map(Array.find(sheet.faults, fn(f) => f.place == place), f: fn(f) => note_of(f.problem, draft: sheet.draft, currency: sheet.currency))
+
+fn is_wrong(
+  _ sheet: Sheet,
+  place: Spliit.Draft.Place,
+) -> Bool
+= Array.any(sheet.faults, fn(f) => f.place == place)
+
+fn sides(
+  _ draft: Spliit.Draft.Draft,
+) -> Text
+= match draft.mode {
+  Spliit.Split.SplitMode.ByShares => Spliit.Machine.t.expense_form.shares,
+  Spliit.Split.SplitMode.ByPercentage => "%",
+  Spliit.Split.SplitMode.Evenly | Spliit.Split.SplitMode.ByAmount => "",
+}
+
+fn is_old(
+  _ state: Spliit.Machine.State,
+) -> Bool
+= Spliit.Routes.expense_id(state.route) != ""
+
+view delete_dialog(
+  state: Spliit.Machine.State,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive, Embedded } = {
+  div(class: "flex flex-col-reverse sm:flex-row sm:justify-end sm:space-x-2 gap-2") {
+    button(kind: Button, class: Spliit.Ui.destructive, disabled: state.is_busy, on_click: Spliit.Machine.UiMsg.DeleteConfirmed) {
+      if state.is_busy {
+        Spliit.Icon.icon(of: Spliit.Icon.Icon.Loader2, look: ClassList.of("w-4 h-4 mr-2 animate-spin"))
+        "Deleting…"
+      } else {
+        text(Spliit.Machine.t.expense_form.delete_popup.yes)
+      }
+    }
+    button(kind: Button, class: Spliit.Ui.secondary, on_click: Spliit.Machine.UiMsg.DialogClosed) {
+      text(Spliit.Machine.t.expense_form.delete_popup.cancel)
+    }
+  }
+}
+
+pub view expense_form(
+  state: Spliit.Machine.State,
+  group: Spliit.Group.Group,
+  draft: Spliit.Draft.Draft,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Form, Label, Embedded } = {
+  form(on_submit: Spliit.Machine.UiMsg.ExpenseSent) {
+    main_card(state: state, sheet: sheet_of(state: state, group: group, draft: draft))
+    split_card(state: state, sheet: sheet_of(state: state, group: group, draft: draft))
+    div(class: "flex flex-col sm:flex-row mt-4 gap-2") {
+      button(kind: Submit, class: ClassList.join(Spliit.Ui.primary, ClassList.of("w-full sm:w-auto")), disabled: state.is_busy) {
+        if state.is_busy {
+          Spliit.Icon.icon(of: Spliit.Icon.Icon.Loader2, look: ClassList.of("w-4 h-4 mr-2 animate-spin"))
+          text(
+            if is_old(state) {
+              Spliit.Machine.t.expense_form.saving
+            } else {
+              Spliit.Machine.t.expense_form.creating
+            },
+          )
+        } else {
+          Spliit.Icon.icon(of: Spliit.Icon.Icon.Save, look: ClassList.of("w-4 h-4 mr-2"))
+          text(
+            if is_old(state) {
+              Spliit.Machine.t.expense_form.save
+            } else {
+              Spliit.Machine.t.expense_form.create
+            },
+          )
+        }
+      }
+      if is_old(state) {
+        button(kind: Button, class: Spliit.Ui.destructive, on_click: Spliit.Machine.UiMsg.DeleteAsked) {
+          Spliit.Icon.icon(of: Spliit.Icon.Icon.Trash2, look: ClassList.of("w-4 h-4 mr-2"))
+          text(Spliit.Machine.t.expense_form.delete_popup.label)
+        }
+      }
+      a(class: ClassList.join(Spliit.Ui.ghost, ClassList.of("w-full sm:w-auto")), href: Std.Ui.Route.href(Spliit.Routes.print(route: Spliit.Routes.Route.Group { id: group.id, tab: Spliit.Routes.Tab.Expenses }))) {
+        text(Spliit.Machine.t.expense_form.cancel)
+      }
+    }
+  }
+  if state.dialog == Some(Spliit.Machine.Dialog.DeleteExpense) {
+    Spliit.Ui.modal(title: Spliit.Machine.t.expense_form.delete_popup.title, about: Spliit.Machine.t.expense_form.delete_popup.description, is_small: false, body: delete_dialog(state: state))
+  }
+}
+
+view main_card(
+  state: Spliit.Machine.State,
+  sheet: Sheet,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Label, Embedded } = {
+  div(class: "rounded-lg border bg-card text-card-foreground shadow-sm") {
+    div(class: "flex flex-col space-y-1.5 p-6") {
+      h3(class: "text-2xl font-semibold leading-none tracking-tight") {
+        text(sheet.words.title)
+      }
+    }
+    div(class: "p-6 pt-0 grid sm:grid-cols-2 gap-6") {
+      div(class: "col-span-2 md:col-span-1 space-y-2") {
+        Spliit.Ui.field_label(target: "title", words: sheet.words.title_label, is_wrong: is_wrong(sheet, place: Spliit.Draft.Place.Title))
+        input(id: "title", name: "title", class: Spliit.Ui.field_look, placeholder: sheet.words.title_placeholder, value: sheet.draft.title, on_input: Spliit.Machine.UiMsg.TitleTyped)
+        Spliit.Ui.hint(words: sheet.words.title_about)
+        Spliit.Ui.fault_note(words: note_at(sheet, place: Spliit.Draft.Place.Title))
+      }
+      div(class: "col-span-2 md:col-span-1 space-y-2 sm:order-1") {
+        Spliit.Ui.field_label(target: "date", words: sheet.words.date_label, is_wrong: is_wrong(sheet, place: Spliit.Draft.Place.Day))
+        input(id: "date", kind: "date", class: "flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 date-base", value: sheet.draft.day, on_input: Spliit.Machine.UiMsg.DayTyped)
+        Spliit.Ui.hint(words: sheet.words.date_about)
+        Spliit.Ui.fault_note(words: note_at(sheet, place: Spliit.Draft.Place.Day))
+      }
+      div(class: "col-span-2 md:col-span-1 space-y-2 sm:order-3") {
+        Spliit.Ui.field_label(target: "expense-currency", words: sheet.words.currency_label, is_wrong: false)
+        if sheet.group.currency_code == "" {
+          input(id: "expense-currency", class: Spliit.Ui.field_look, disabled: true, aria_label: sheet.words.currency_label, placeholder: sheet.group.symbol)
+          Spliit.Ui.hint(words: sheet.words.currency_about ++ " " ++ Spliit.Machine.t.expense_form.conversion_unavailable)
+        } else {
+          Spliit.Ui.long_list(state: state, which: Spliit.Picker.Which.ExpenseCurrency, field: "expense-currency", placeholder: Spliit.Machine.t.currencies.search, nothing: Spliit.Machine.t.currencies.no_currency)
+          Spliit.Ui.hint(words: sheet.words.currency_about)
+        }
+      }
+      -- The place of the amount in another currency.
+      div(class: "sm:order-4 max-sm:hidden sm:invisible col-span-2 md:col-span-1 space-y-2") {}
+      div(class: "col-span-2 md:col-span-1 space-y-2 sm:order-2") {
+        Spliit.Ui.field_label(target: "category", words: Spliit.Machine.t.expense_form.category_field.label, is_wrong: false)
+        Spliit.Ui.long_list(state: state, which: Spliit.Picker.Which.Category, field: "category", placeholder: Spliit.Machine.t.categories.search, nothing: Spliit.Machine.t.categories.no_category)
+        Spliit.Ui.hint(words: sheet.words.category_about)
+      }
+      div(class: "col-span-2 md:col-span-1 space-y-2 sm:order-5") {
+        Spliit.Ui.field_label(target: "amount", words: Spliit.Machine.t.expense_form.amount_field.label, is_wrong: is_wrong(sheet, place: Spliit.Draft.Place.Amount))
+        div(class: "flex items-baseline gap-2") {
+          span() {
+            text(sheet.group.symbol)
+          }
+          input(id: "amount", name: "amount", class: ClassList.join(Spliit.Ui.field_look, ClassList.of("max-w-[120px]")), inputmode: "decimal", placeholder: "0.00", data_select_on_focus: "true", value: sheet.draft.amount, on_input: Spliit.Machine.UiMsg.AmountTyped)
+        }
+        Spliit.Ui.fault_note(words: note_at(sheet, place: Spliit.Draft.Place.Amount))
+        if !Spliit.Draft.is_income(sheet.draft) {
+          div(class: "col-span-2 md:col-span-1 flex flex-row gap-2 items-center space-y-0 pt-2") {
+            Spliit.Ui.tick(id: "reimbursement", is_on: sheet.draft.is_reimbursement, on_tick: Spliit.Machine.UiMsg.ReimbursementTicked)
+            div() {
+              Spliit.Ui.field_label(target: "reimbursement", words: Spliit.Machine.t.expense_form.is_reimbursement_field.label, is_wrong: false)
+            }
+          }
+        }
+      }
+      div(class: "col-span-2 md:col-span-1 space-y-2 sm:order-5") {
+        Spliit.Ui.field_label(target: "paid-by", words: sheet.words.payer_label, is_wrong: is_wrong(sheet, place: Spliit.Draft.Place.PaidBy))
+        Spliit.Ui.short_list(state: state, which: Spliit.Picker.Which.PaidBy, field: "paid-by", test_id: "paid-by", placeholder: Spliit.Machine.t.expense_form.expense.paid_by_field.placeholder)
+        Spliit.Ui.hint(words: sheet.words.payer_about)
+        Spliit.Ui.fault_note(words: note_at(sheet, place: Spliit.Draft.Place.PaidBy))
+      }
+      div(class: "col-span-2 md:col-span-1 space-y-2 sm:order-6") {
+        Spliit.Ui.field_label(target: "notes", words: Spliit.Machine.t.expense_form.notes_field.label, is_wrong: is_wrong(sheet, place: Spliit.Draft.Place.Notes))
+        textarea(id: "notes", name: "notes", class: Spliit.Ui.area_look, maxlength: 5000, value: sheet.draft.notes, on_input: Spliit.Machine.UiMsg.NotesTyped)
+      }
+      div(class: "col-span-2 md:col-span-1 space-y-2 sm:order-5") {
+        Spliit.Ui.field_label(target: "repeat", words: Spliit.Machine.t.expense_form.expense.recurrence_rule.label, is_wrong: false)
+        Spliit.Ui.short_list(state: state, which: Spliit.Picker.Which.Repeat, field: "repeat", test_id: "repeat", placeholder: "")
+        Spliit.Ui.hint(words: Spliit.Machine.t.expense_form.expense.recurrence_rule.description)
+      }
+    }
+  }
+}
+
+view split_card(
+  state: Spliit.Machine.State,
+  sheet: Sheet,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Label, Embedded } = {
+  div(class: "rounded-lg border bg-card text-card-foreground shadow-sm mt-4") {
+    div(class: "flex flex-col space-y-1.5 p-6") {
+      h3(class: "text-2xl font-semibold leading-none tracking-tight flex justify-between") {
+        span() {
+          text(sheet.words.paid_for)
+        }
+        button(kind: Button, class: ClassList.join(Spliit.Ui.link_look, ClassList.of("-my-2 -mx-4")), on_click: Spliit.Machine.UiMsg.EverybodyToggled) {
+          if Array.len(Spliit.Draft.chosen(sheet.draft)) == Array.len(sheet.draft.rows) {
+            text(Spliit.Machine.t.expense_form.select_none)
+          } else {
+            text(Spliit.Machine.t.expense_form.select_all)
+          }
+        }
+      }
+      Spliit.Ui.hint(words: sheet.words.paid_for_about)
+    }
+    div(class: "p-6 pt-0") {
+      div(class: "col-span-2 md:col-span-1 sm:order-4 row-span-2 space-y-0") {
+        for row in sheet.draft.rows key row.participant {
+          row_line(sheet: sheet, row: row)
+        }
+        Spliit.Ui.fault_note(words: note_at(sheet, place: Spliit.Draft.Place.PaidFor))
+      }
+      div(class: "mt-5") {
+        button(
+          kind: Button,
+          class: ClassList.join(Spliit.Ui.link_look, ClassList.of("-mx-4")),
+          aria_expanded: if sheet.draft.is_advanced {
+            "true"
+          } else {
+            "false"
+          },
+          on_click: Spliit.Machine.UiMsg.AdvancedToggled,
+        ) {
+          text(Spliit.Machine.t.expense_form.advanced_options)
+        }
+        if sheet.draft.is_advanced {
+          div(class: "grid sm:grid-cols-2 gap-6 pt-3") {
+            div(class: "col-span-2 md:col-span-1 space-y-2") {
+              Spliit.Ui.field_label(target: "split-mode", words: Spliit.Machine.t.expense_form.split_mode_field.label, is_wrong: false)
+              Spliit.Ui.short_list(state: state, which: Spliit.Picker.Which.Mode, field: "split-mode", test_id: "split-mode", placeholder: "")
+              Spliit.Ui.hint(words: sheet.words.mode_about)
+            }
+            div(class: "col-span-2 md:col-span-1 flex flex-row gap-2 items-center space-y-0 pt-2") {
+              Spliit.Ui.tick(id: "save-default", is_on: sheet.draft.is_default, on_tick: Spliit.Machine.UiMsg.DefaultTicked)
+              div() {
+                Spliit.Ui.field_label(target: "save-default", words: Spliit.Machine.t.expense_form.split_mode_field.save_as_default, is_wrong: false)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn row_id(
+  _ row: Spliit.Draft.Row,
+) -> Text
+= "for-" ++ row.participant
+
+view row_line(
+  sheet: Sheet,
+  row: Spliit.Draft.Row,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive, Label, Embedded } = {
+  div(data_id: row.participant ++ "/" ++ Spliit.Machine.mode_name(sheet.draft.mode) ++ "/" ++ sheet.group.symbol, class: "flex flex-wrap gap-y-4 items-center border-t last-of-type:border-b last-of-type:!mb-4 -mx-6 px-6 py-3") {
+    div(class: "col-span-2 md:col-span-1 flex-1 flex flex-row items-start space-x-3 space-y-0") {
+      Spliit.Ui.tick(id: row_id(row), is_on: row.is_on, on_tick: Spliit.Machine.UiMsg.RowTicked(row.participant))
+      label(html_for: row_id(row), class: "text-sm font-normal flex-1") {
+        text(row.name)
+        if row.is_on && !sheet.draft.is_reimbursement {
+          span(class: "text-muted-foreground ml-2") {
+            text("(" ++ Spliit.Money.show(Spliit.Draft.preview(sheet.draft, id: sheet.id, participant: row.participant, digits: sheet.currency.digits), currency: sheet.currency, locale: Spliit.Machine.locale) ++ ")")
+          }
+        }
+      }
+    }
+    div(class: "flex flex-wrap justify-end gap-y-2") {
+      if sheet.draft.mode != Spliit.Split.SplitMode.Evenly {
+        div(class: "flex gap-1 items-center") {
+          if sheet.draft.mode == Spliit.Split.SplitMode.ByAmount {
+            span(
+              class: if row.is_on {
+                "text-sm"
+              } else {
+                "text-sm text-muted"
+              },
+            ) {
+              text(sheet.group.symbol)
+            }
+          }
+          input(
+            class: "flex h-10 rounded-md border border-input bg-background px-3 py-2 ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 text-base w-[80px] -my-2",
+            aria_label: row.name,
+            inputmode: "decimal",
+            disabled: !row.is_on,
+            placeholder: if row.touch == Spliit.Draft.Touch.Cleared {
+              row.raw
+            } else {
+              ""
+            },
+            value: if row.touch == Spliit.Draft.Touch.Cleared || !row.is_on {
+              ""
+            } else {
+              row.raw
+            },
+            on_input: fn(raw) => Spliit.Machine.UiMsg.ShareTyped { participant: row.participant, raw: raw },
+          )
+          if sheet.draft.mode != Spliit.Split.SplitMode.ByAmount {
+            span(
+              class: if row.is_on {
+                "text-sm"
+              } else {
+                "text-sm text-muted"
+              },
+            ) {
+              text(sides(sheet.draft))
+            }
+          }
+        }
+      }
+    }
+  }
+}

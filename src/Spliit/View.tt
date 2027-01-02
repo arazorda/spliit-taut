@@ -1,0 +1,84 @@
+module Spliit.View
+realm shared
+
+import Core.Option
+import Spliit.Activity
+import Spliit.Draft
+import Spliit.ExpenseForm
+import Spliit.Group
+import Spliit.GroupForm
+import Spliit.GroupPage
+import Spliit.Groups
+import Spliit.Machine
+import Spliit.Routes
+import Spliit.Shell
+import Spliit.Ui
+
+pub view app(
+  state: Spliit.Machine.State,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Sectioning, Heading, Interactive, Form, Label, Embedded } = {
+  Spliit.Shell.top()
+  div(class: "pt-16 flex-1 flex flex-col") {
+    match state.route {
+      Spliit.Routes.Route.Home | Spliit.Routes.Route.Missing(_) => {
+        Spliit.Shell.home()
+      },
+      Spliit.Routes.Route.Groups => {
+        main(class: "flex-1 max-w-screen-md w-full mx-auto px-4 py-6 flex flex-col gap-6") {
+          Spliit.Groups.list(state: state)
+        }
+      },
+      Spliit.Routes.Route.CreateGroup => {
+        main(class: "flex-1 max-w-screen-md w-full mx-auto px-4 py-6 flex flex-col gap-6") {
+          Spliit.GroupForm.group_form(state: state)
+        }
+      },
+      Spliit.Routes.Route.Group { id, .. } | Spliit.Routes.Route.CreateExpense { id, .. } | Spliit.Routes.Route.EditExpense { id, .. } => {
+        main(class: "flex-1 max-w-screen-md w-full mx-auto px-4 py-6 flex flex-col gap-6") {
+          Spliit.GroupPage.heading(id: id, name: Option.map(Spliit.Machine.page_of(state), f: fn(p) => p.group.name), route: state.route)
+          match Spliit.Machine.page_of(state) {
+            Some(shown) => {
+              inside(state: state, page: shown)
+            },
+            None => {},
+          }
+        }
+      },
+    }
+  }
+  Spliit.Shell.bottom()
+}
+
+view inside(
+  state: Spliit.Machine.State,
+  page: Spliit.Group.Page,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Form, Label, Embedded } = {
+  match state.draft {
+    Some(draft) => {
+      Spliit.ExpenseForm.expense_form(state: state, group: page.group, draft: draft)
+    },
+    None => {
+      match Spliit.GroupPage.tab_of(state.route) {
+        Spliit.Routes.Tab.Expenses => {
+          -- A form that is still waiting for its expense is not the list.
+          if Spliit.Routes.is_list(state.route) {
+            Spliit.GroupPage.expense_list(state: state, page: page)
+          }
+        },
+        Spliit.Routes.Tab.Balances => {
+          Spliit.GroupPage.balance_cards(page: page)
+        },
+        Spliit.Routes.Tab.Information => {
+          Spliit.GroupPage.information_card(group: page.group)
+        },
+        Spliit.Routes.Tab.Activity => {
+          Spliit.Activity.card(state: state, group: page.group)
+        },
+        Spliit.Routes.Tab.Settings => {
+          Spliit.GroupForm.group_form(state: state)
+        },
+        Spliit.Routes.Tab.Stats => {},
+      }
+    },
+  }
+}

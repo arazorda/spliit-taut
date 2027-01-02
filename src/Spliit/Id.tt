@@ -1,0 +1,15 @@
+module Spliit.Id
+realm shared
+
+import Core.Array
+import Core.Bytes
+import Core.Text
+import Std.Random
+
+let alphabet: Array(Int) = Text.scalars("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+
+-- 21 characters of 64, like the ids of the original.
+pub fn fresh() -> Text
+  fails Std.Random.RandomError
+  uses { Std.Random.Random }
+= Text.from_scalars(Array.map(Bytes.to_array(b: Std.Random.Random.bytes(n: 21)?), fn(b) => alphabet[b % 64]))

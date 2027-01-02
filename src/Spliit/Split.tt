@@ -1,0 +1,246 @@
+-- Who owes what. The results are the same as those of the original, and each split adds up to its amount.
+module Spliit.Split
+realm shared
+
+import Core.Array
+import Core.Int
+import Core.Option
+import Core.Text
+import Core.WrapInt32
+
+pub type SplitMode =
+  | Evenly
+  | ByShares
+  | ByPercentage
+  | ByAmount
+
+pub struct Share {
+  participant: Text,
+  shares: Int,
+}
+
+-- FNV-1a over UTF-16. It picks who takes the smallest unit that is left over, so the choice moves from expense to expense.
+fn hash(
+  _ id: Text,
+) -> Int
+= {
+  let mixed = Array.fold(
+    Text.scalars(id),
+    init: WrapInt32.from_int(2_166_136_261),
+    step: fn(h, c) => if c < 65_536 {
+      mix(h, unit: c)
+    } else {
+      mix(mix(h, unit: 55_296 + (c - 65_536) / 1_024), unit: 56_320 + (c - 65_536) % 1_024)
+    },
+  )
+  let signed = WrapInt32.to_int(mixed)
+  if signed < 0 {
+    signed + 4_294_967_296
+  } else {
+    signed
+  }
+}
+
+fn mix(
+  _ h: WrapInt32,
+  unit: Int,
+) -> WrapInt32
+= WrapInt32.xor(h, WrapInt32.from_int(unit)) * WrapInt32.from_int(16_777_619)
+
+struct Part {
+  whole: Int,
+  rest: Int,
+}
+
+-- `a * b / d` and what is left, for products beyond 2^53.
+fn part_of(
+  a: Int,
+  b: Int,
+  d: Int,
+) -> Part
+  requires 1 <= d && d <= 100_000_000_000
+  requires 0 <= a && a < d
+  requires 0 <= b && b <= 1_000_000_000
+= {
+  let high = a / 50_000 * b
+  let low = high % d * 50_000 + a % 50_000 * b
+  Part { whole: high / d * 50_000 + low / d, rest: low % d }
+}
+
+fn total(
+  _ xs: Array(Int),
+) -> Int
+= Array.fold(xs, init: 0, step: fn(sum, x) => sum + x)
+
+-- Each gets the whole units of the exact share. The units left go to the largest remainders, starting at `offset` among equals.
+pub fn apportion(
+  amount: Int,
+  weights: Array(Int),
+  offset: Int,
+) -> Array(Int)
+= {
+  let count = Array.len(weights)
+  let sum = total(weights)
+  if count == 0 || sum <= 0 || sum > 100_000_000_000 || offset < 0 {
+    Array.map(weights, fn(_w) => 0)
+  } else {
+    let each = Int.div_euclid(lhs: amount, rhs: sum)
+    let left = amount - each * sum
+    let parts = Array.map(weights, fn(w) => part_of(a: left, b: Int.clamp(w, low: 0, high: 1_000_000_000), d: sum))
+    let given = Array.fold(parts, init: 0, step: fn(acc, p) => acc + p.whole)
+    let places = Array.map(Array.zip(parts, positions(weights)), fn(p) => (p.1, p.0.rest))
+    let turned = Array.concat(Array.drop(places, offset % count), ys: Array.take(places, offset % count))
+    let lucky = Array.map(Array.take(Array.sort_by(turned, fn(p) => -p.1), left - given), fn(p) => p.0)
+    Array.map(
+      Array.zip(Array.zip(weights, parts), positions(weights)),
+      fn(p) => each * p.0.0 + p.0.1.whole + (if Array.contains(lucky, p.1) {
+        1
+      } else {
+        0
+      }),
+    )
+  }
+}
+
+fn positions(
+  _ weights: Array(Int),
+) -> Array(Int)
+= Array.fold(weights, init: [], step: fn(acc, _w) => Array.push(acc, value: Array.len(acc)))
+
+-- The share of each participant, in the order of their ids.
+pub fn shares_of(
+  expense_id: Text,
+  amount: Int,
+  mode: SplitMode,
+  paid_for: Array(Share),
+) -> Array(Share)
+= {
+  let sorted = Array.sort_by(paid_for, fn(s) => s.participant)
+  let weights = Array.map(
+    sorted,
+    fn(s) => match mode {
+      SplitMode.Evenly => 1,
+      SplitMode.ByShares | SplitMode.ByPercentage | SplitMode.ByAmount => s.shares,
+    },
+  )
+  let offset = if Array.len(sorted) == 0 || Text.is_empty(expense_id) {
+    0
+  } else {
+    hash(expense_id) % Array.len(sorted)
+  }
+  Array.map(Array.zip(sorted, apportion(amount: amount, weights: weights, offset: offset)), fn(p) => Share { participant: p.0.participant, shares: p.1 })
+}
+
+pub fn share_of(
+  participant: Text,
+  expense_id: Text,
+  amount: Int,
+  mode: SplitMode,
+  paid_for: Array(Share),
+) -> Int
+= match Array.find(shares_of(expense_id: expense_id, amount: amount, mode: mode, paid_for: paid_for), fn(s) => s.participant == participant) {
+  Some(found) => found.shares,
+  None => 0,
+}
+
+pub struct Balance {
+  participant: Text,
+  paid: Int,
+  owed: Int,
+}
+
+pub fn net(
+  _ balance: Balance,
+) -> Int
+= balance.paid - balance.owed
+
+fn add(
+  _ balances: Array(Balance),
+  participant: Text,
+  paid: Int,
+  owed: Int,
+) -> Array(Balance)
+= match Array.find_index(balances, fn(b) => b.participant == participant) {
+  Some(i) => Array.set(balances, i, value: Balance { participant: participant, paid: balances[i].paid + paid, owed: balances[i].owed + owed }),
+  None => Array.push(balances, value: Balance { participant: participant, paid: paid, owed: owed }),
+}
+
+pub struct Payment {
+  id: Text,
+  amount: Int,
+  paid_by: Text,
+  mode: SplitMode,
+  paid_for: Array(Share),
+}
+
+pub fn add_payment(
+  _ balances: Array(Balance),
+  payment: Payment,
+) -> Array(Balance)
+= Array.fold(shares_of(expense_id: payment.id, amount: payment.amount, mode: payment.mode, paid_for: payment.paid_for), init: add(balances, participant: payment.paid_by, paid: payment.amount, owed: 0), step: fn(acc, s) => add(acc, participant: s.participant, paid: 0, owed: s.shares))
+
+pub struct Transfer {
+  from: Text,
+  to: Text,
+  amount: Int,
+}
+
+struct Open {
+  participant: Text,
+  left: Int,
+}
+
+-- Those who get money first, then those who owe, each in the order of their ids. The last one pays the first one, until all is settled.
+pub fn transfers(
+  _ balances: Array(Balance),
+) -> Array(Transfer)
+= {
+  let sorted = Array.sort_by(
+    Array.filter_map(
+      balances,
+      fn(b) => if net(b) == 0 {
+        None
+      } else {
+        Some(Open { participant: b.participant, left: net(b) })
+      },
+    ),
+    fn(o) => o.participant,
+  )
+  let sides = Array.partition(sorted, fn(o) => o.left > 0)
+  settle(getting: sides.0, owing: Array.reverse(sides.1), done: [])
+}
+
+fn settle(
+  getting: Array(Open),
+  owing: Array(Open),
+  done: Array(Transfer),
+) -> Array(Transfer)
+  decreases Array.len(getting) + Array.len(owing)
+= match (Array.first(getting), Array.first(owing)) {
+  (Some(first), Some(last)) => if first.left > -last.left {
+    settle(getting: Array.set(getting, 0, value: Open { ..first, left: first.left + last.left }), owing: Array.drop(owing, 1), done: Array.push(done, value: Transfer { from: last.participant, to: first.participant, amount: -last.left }))
+  } else {
+    let next = Array.push(done, value: Transfer { from: last.participant, to: first.participant, amount: first.left })
+    if first.left == -last.left {
+      settle(getting: Array.drop(getting, 1), owing: Array.drop(owing, 1), done: next)
+    } else {
+      settle(getting: Array.drop(getting, 1), owing: Array.set(owing, 0, value: Open { ..last, left: first.left + last.left }), done: next)
+    }
+  },
+  (None, None) | (None, Some(_)) | (Some(_), None) => done,
+}
+
+test "a third of a hundred" = apportion(amount: 100, weights: [1, 1, 1], offset: 1) == [33, 34, 33]
+
+test "income is split like an expense" = apportion(amount: -100, weights: [1, 1, 1], offset: 0) == [-33, -33, -34]
+
+test "large amounts stay exact" = apportion(amount: 999_999_999, weights: [333_333_333, 333_333_333, 333_333_333], offset: 0) == [333_333_333, 333_333_333, 333_333_333]
+
+test "the hash of the original" = hash("") == 2_166_136_261 && hash("a") == 3_826_002_220
+
+test "the one who paid gets the money back" = {
+  let all = [Share { participant: "a", shares: 1 }, Share { participant: "b", shares: 1 }, Share { participant: "c", shares: 1 }]
+  let none: Array(Balance) = []
+  let balances = [Payment { id: "1", amount: 9_000, paid_by: "a", mode: SplitMode.Evenly, paid_for: all }, Payment { id: "2", amount: 3_000, paid_by: "b", mode: SplitMode.Evenly, paid_for: all }] |> Array.fold(init: none, step: fn(acc, p) => add_payment(acc, payment: p))
+  Array.map(balances, fn(b) => net(b)) == [5_000, -1_000, -4_000] && transfers(balances) == [Transfer { from: "c", to: "a", amount: 4_000 }, Transfer { from: "b", to: "a", amount: 1_000 }]
+}

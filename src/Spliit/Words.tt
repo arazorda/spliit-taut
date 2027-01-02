@@ -1,0 +1,789 @@
+-- Made by tools/generate.ts from the original. Do not edit.
+module Spliit.Words
+realm shared
+
+pub struct HomepageButton {
+  groups: Text,
+  github: Text,
+}
+
+pub struct Homepage {
+  title: Text,
+  meta_title: Text,
+  description: Text,
+  button: HomepageButton,
+}
+
+pub struct Header {
+  groups: Text,
+}
+
+pub struct Errors {
+  title: Text,
+  group_title: Text,
+  generic: Text,
+  reference: Text,
+  retry: Text,
+}
+
+pub struct Footer {
+  made_in: Text,
+  built_by: Text,
+}
+
+pub struct ExpensesActiveUserModal {
+  title: Text,
+  description: Text,
+  nobody: Text,
+  save: Text,
+  footer: Text,
+}
+
+pub struct ExpensesGroups {
+  upcoming: Text,
+  this_week: Text,
+  earlier_this_month: Text,
+  last_month: Text,
+  earlier_this_year: Text,
+  last_year: Text,
+  older: Text,
+}
+
+pub struct Expenses {
+  title: Text,
+  description: Text,
+  create: Text,
+  create_first: Text,
+  no_expenses: Text,
+  export_: Text,
+  export_json: Text,
+  export_csv: Text,
+  search_placeholder: Text,
+  active_user_modal: ExpensesActiveUserModal,
+  groups: ExpensesGroups,
+}
+
+pub struct ExpenseCard {
+  paid_by: Text,
+  everyone: Text,
+  received_by: Text,
+  your_balance: Text,
+  not_involved: Text,
+}
+
+pub struct GroupsNoRecent {
+  description: Text,
+  create: Text,
+  or_ask: Text,
+}
+
+pub struct GroupsGlobalBalance {
+  title: Text,
+  description: Text,
+  owed_to_you: Text,
+  you_owe: Text,
+  settled_up: Text,
+  load_error: Text,
+  retry: Text,
+}
+
+pub struct GroupsRecentRemovedToast {
+  title: Text,
+  description: Text,
+  undo_alt: Text,
+  undo: Text,
+}
+
+pub struct GroupsAddByURLScanner {
+  start_camera: Text,
+  stop_scanning: Text,
+  permission_denied: Text,
+  no_camera: Text,
+  camera_error: Text,
+  permission_error: Text,
+}
+
+pub struct GroupsAddByURL {
+  button: Text,
+  title: Text,
+  description: Text,
+  error_: Text,
+  url_mode: Text,
+  qr_mode: Text,
+  scanner: GroupsAddByURLScanner,
+}
+
+pub struct GroupsNotFound {
+  text: Text,
+  link: Text,
+}
+
+pub struct Groups {
+  my_groups: Text,
+  create: Text,
+  create_group: Text,
+  loading_recent: Text,
+  load_error: Text,
+  retry: Text,
+  no_recent: GroupsNoRecent,
+  global_balance: GroupsGlobalBalance,
+  recent: Text,
+  starred: Text,
+  archived: Text,
+  archive: Text,
+  unarchive: Text,
+  remove_recent: Text,
+  recent_removed_toast: GroupsRecentRemovedToast,
+  add_by_url: GroupsAddByURL,
+  not_found: GroupsNotFound,
+}
+
+pub struct GroupFormNameField {
+  label: Text,
+  placeholder: Text,
+  description: Text,
+}
+
+pub struct GroupFormInformationField {
+  label: Text,
+  placeholder: Text,
+}
+
+pub struct GroupFormCurrencyField {
+  label: Text,
+  placeholder: Text,
+  description: Text,
+}
+
+pub struct GroupFormCurrencyCodeField {
+  label: Text,
+  create_description: Text,
+  edit_description: Text,
+  custom_option: Text,
+}
+
+pub struct GroupFormParticipants {
+  title: Text,
+  description: Text,
+  protected_participant: Text,
+  new: Text,
+  add: Text,
+  john: Text,
+  jane: Text,
+  jack: Text,
+}
+
+pub struct GroupFormSettingsActiveUserField {
+  label: Text,
+  placeholder: Text,
+  none: Text,
+  description: Text,
+}
+
+pub struct GroupFormSettings {
+  title: Text,
+  description: Text,
+  active_user_field: GroupFormSettingsActiveUserField,
+  save: Text,
+  saving: Text,
+  create: Text,
+  creating: Text,
+  cancel: Text,
+}
+
+pub struct GroupFormDelete {
+  title: Text,
+  description: Text,
+}
+
+pub struct GroupForm {
+  title: Text,
+  name_field: GroupFormNameField,
+  information_field: GroupFormInformationField,
+  currency_field: GroupFormCurrencyField,
+  currency_code_field: GroupFormCurrencyCodeField,
+  participants: GroupFormParticipants,
+  settings: GroupFormSettings,
+  delete: GroupFormDelete,
+}
+
+pub struct DeleteGroupButtonErrorToast {
+  title: Text,
+  description: Text,
+}
+
+pub struct DeleteGroupButton {
+  title: Text,
+  description: Text,
+  group_name_field: Text,
+  error_toast: DeleteGroupButtonErrorToast,
+}
+
+pub struct DeleteGroupNoticeErrorToast {
+  title: Text,
+  description: Text,
+}
+
+pub struct DeleteGroupNotice {
+  title: Text,
+  description: Text,
+  restore: Text,
+  past_deadline: Text,
+  error_toast: DeleteGroupNoticeErrorToast,
+}
+
+pub struct ExpenseFormIncomeTitleField {
+  label: Text,
+  placeholder: Text,
+  description: Text,
+}
+
+pub struct ExpenseFormIncomeDateField {
+  label: Text,
+  description: Text,
+}
+
+pub struct ExpenseFormIncomeCurrencyField {
+  label: Text,
+  description: Text,
+}
+
+pub struct ExpenseFormIncomePaidByField {
+  label: Text,
+  description: Text,
+}
+
+pub struct ExpenseFormIncomePaidFor {
+  title: Text,
+  description: Text,
+}
+
+pub struct ExpenseFormIncome {
+  create: Text,
+  edit: Text,
+  title_field: ExpenseFormIncomeTitleField,
+  date_field: ExpenseFormIncomeDateField,
+  currency_field: ExpenseFormIncomeCurrencyField,
+  category_field_description: Text,
+  paid_by_field: ExpenseFormIncomePaidByField,
+  paid_for: ExpenseFormIncomePaidFor,
+  split_mode_description: Text,
+  attach_description: Text,
+}
+
+pub struct ExpenseFormExpenseTitleField {
+  label: Text,
+  placeholder: Text,
+  description: Text,
+}
+
+pub struct ExpenseFormExpenseDateField {
+  label: Text,
+  description: Text,
+}
+
+pub struct ExpenseFormExpenseCurrencyField {
+  label: Text,
+  description: Text,
+}
+
+pub struct ExpenseFormExpensePaidByField {
+  label: Text,
+  placeholder: Text,
+  description: Text,
+}
+
+pub struct ExpenseFormExpenseRecurrenceRule {
+  label: Text,
+  description: Text,
+  none: Text,
+  daily: Text,
+  weekly: Text,
+  monthly: Text,
+  yearly: Text,
+}
+
+pub struct ExpenseFormExpensePaidFor {
+  title: Text,
+  description: Text,
+}
+
+pub struct ExpenseFormExpense {
+  create: Text,
+  edit: Text,
+  title_field: ExpenseFormExpenseTitleField,
+  date_field: ExpenseFormExpenseDateField,
+  currency_field: ExpenseFormExpenseCurrencyField,
+  category_field_description: Text,
+  paid_by_field: ExpenseFormExpensePaidByField,
+  recurrence_rule: ExpenseFormExpenseRecurrenceRule,
+  paid_for: ExpenseFormExpensePaidFor,
+  split_mode_description: Text,
+  attach_description: Text,
+}
+
+pub struct ExpenseFormAmountField {
+  label: Text,
+}
+
+pub struct ExpenseFormOriginalAmountField {
+  label: Text,
+  repayment_label: Text,
+  repayment_description: Text,
+}
+
+pub struct ExpenseFormConversionRateField {
+  use_api: Text,
+  use_custom: Text,
+  label: Text,
+}
+
+pub struct ExpenseFormConversionRateState {
+  loading: Text,
+  success: Text,
+  error_: Text,
+  stale_rate: Text,
+  no_rate: Text,
+  currency_not_found: Text,
+  no_date: Text,
+  date_mismatch: Text,
+  refresh: Text,
+  custom_rate: Text,
+}
+
+pub struct ExpenseFormIsReimbursementField {
+  label: Text,
+}
+
+pub struct ExpenseFormCategoryField {
+  label: Text,
+}
+
+pub struct ExpenseFormNotesField {
+  label: Text,
+}
+
+pub struct ExpenseFormSplitModeField {
+  label: Text,
+  evenly: Text,
+  by_shares: Text,
+  by_percentage: Text,
+  by_amount: Text,
+  save_as_default: Text,
+}
+
+pub struct ExpenseFormDeletePopup {
+  label: Text,
+  title: Text,
+  description: Text,
+  yes: Text,
+  cancel: Text,
+}
+
+pub struct ExpenseForm {
+  income: ExpenseFormIncome,
+  expense: ExpenseFormExpense,
+  amount_field: ExpenseFormAmountField,
+  conversion_unavailable: Text,
+  original_amount_field: ExpenseFormOriginalAmountField,
+  conversion_rate_field: ExpenseFormConversionRateField,
+  conversion_rate_state: ExpenseFormConversionRateState,
+  is_reimbursement_field: ExpenseFormIsReimbursementField,
+  category_field: ExpenseFormCategoryField,
+  notes_field: ExpenseFormNotesField,
+  select_none: Text,
+  select_all: Text,
+  shares: Text,
+  advanced_options: Text,
+  split_mode_field: ExpenseFormSplitModeField,
+  delete_popup: ExpenseFormDeletePopup,
+  attach_documents: Text,
+  create: Text,
+  creating: Text,
+  save: Text,
+  saving: Text,
+  cancel: Text,
+  reimbursement: Text,
+}
+
+pub struct ExpenseDocumentsInputTooBigToast {
+  title: Text,
+  description: Text,
+}
+
+pub struct ExpenseDocumentsInputErrorToast {
+  title: Text,
+  description: Text,
+  retry: Text,
+}
+
+pub struct ExpenseDocumentsInput {
+  too_big_toast: ExpenseDocumentsInputTooBigToast,
+  error_toast: ExpenseDocumentsInputErrorToast,
+}
+
+pub struct CreateFromReceiptDialog {
+  trigger_title: Text,
+  title: Text,
+  description: Text,
+  body: Text,
+  select_image: Text,
+  title_label: Text,
+  category_label: Text,
+  amount_label: Text,
+  date_label: Text,
+  edit_next: Text,
+  continue: Text,
+}
+
+pub struct CreateFromReceiptTooBigToast {
+  title: Text,
+  description: Text,
+}
+
+pub struct CreateFromReceiptErrorToast {
+  title: Text,
+  description: Text,
+  retry: Text,
+}
+
+pub struct CreateFromReceipt {
+  dialog: CreateFromReceiptDialog,
+  unknown: Text,
+  too_big_toast: CreateFromReceiptTooBigToast,
+  error_toast: CreateFromReceiptErrorToast,
+}
+
+pub struct BalancesReimbursements {
+  title: Text,
+  description: Text,
+  no_imbursements: Text,
+  owes: Text,
+  mark_as_paid: Text,
+}
+
+pub struct Balances {
+  title: Text,
+  description: Text,
+  reimbursements: BalancesReimbursements,
+}
+
+pub struct StatsRange {
+  label: Text,
+  all: Text,
+  this_month: Text,
+  last30: Text,
+  this_year: Text,
+  custom: Text,
+  from: Text,
+  to: Text,
+}
+
+pub struct StatsTotals {
+  title: Text,
+  description: Text,
+  group_spendings: Text,
+  group_earnings: Text,
+  your_spendings: Text,
+  your_earnings: Text,
+  your_share: Text,
+}
+
+pub struct StatsSummary {
+  title: Text,
+  description: Text,
+  empty: Text,
+  expense_count: Text,
+  average_expense: Text,
+  largest_expense: Text,
+  active_span: Text,
+}
+
+pub struct StatsOverTime {
+  title: Text,
+  description: Text,
+  empty: Text,
+  show_expenses: Text,
+  details_description: Text,
+  details_empty: Text,
+}
+
+pub struct StatsByParticipant {
+  title: Text,
+  description: Text,
+  empty: Text,
+  participant: Text,
+  paid: Text,
+  count: Text,
+  share: Text,
+}
+
+pub struct StatsByCategory {
+  title: Text,
+  description: Text,
+  empty: Text,
+  show_expenses: Text,
+  details_description: Text,
+  details_empty: Text,
+}
+
+pub struct StatsRecurringPeriod {
+  daily: Text,
+  weekly: Text,
+  monthly: Text,
+  yearly: Text,
+}
+
+pub struct StatsRecurring {
+  title: Text,
+  description: Text,
+  estimated_monthly: Text,
+  estimated_yearly: Text,
+  period: StatsRecurringPeriod,
+}
+
+pub struct StatsMonthlySpendingChartTypes {
+  bars: Text,
+  columns: Text,
+}
+
+pub struct StatsMonthlySpendingGroupingOptions {
+  category_group: Text,
+  category: Text,
+}
+
+pub struct StatsMonthlySpending {
+  title: Text,
+  description: Text,
+  grouping_label: Text,
+  chart_type_label: Text,
+  stacked_title: Text,
+  round_amounts_label: Text,
+  no_data: Text,
+  chart_types: StatsMonthlySpendingChartTypes,
+  grouping_options: StatsMonthlySpendingGroupingOptions,
+}
+
+pub struct Stats {
+  title: Text,
+  range: StatsRange,
+  totals: StatsTotals,
+  summary: StatsSummary,
+  over_time: StatsOverTime,
+  by_participant: StatsByParticipant,
+  by_category: StatsByCategory,
+  recurring: StatsRecurring,
+  monthly_spending: StatsMonthlySpending,
+}
+
+pub struct ActivityGroups {
+  today: Text,
+  yesterday: Text,
+  earlier_this_week: Text,
+  last_week: Text,
+  earlier_this_month: Text,
+  last_month: Text,
+  earlier_this_year: Text,
+  last_year: Text,
+  older: Text,
+}
+
+pub struct Activity {
+  title: Text,
+  description: Text,
+  no_activity: Text,
+  someone: Text,
+  settings_modified: Text,
+  expense_created: Text,
+  expense_updated: Text,
+  expense_deleted: Text,
+  groups: ActivityGroups,
+  group_deletion_scheduled: Text,
+  group_restored: Text,
+}
+
+pub struct Information {
+  title: Text,
+  description: Text,
+  empty: Text,
+}
+
+pub struct Settings {
+  title: Text,
+}
+
+pub struct ShareQrCode {
+  title: Text,
+  description: Text,
+  download: Text,
+}
+
+pub struct Share {
+  title: Text,
+  description: Text,
+  copy_link: Text,
+  share_link: Text,
+  warning: Text,
+  warning_help: Text,
+  qr_code: ShareQrCode,
+}
+
+pub struct SchemaErrors {
+  min1: Text,
+  min2: Text,
+  max5: Text,
+  max50: Text,
+  max200: Text,
+  max5000: Text,
+  max10000: Text,
+  duplicate_participant_name: Text,
+  title_required: Text,
+  invalid_number: Text,
+  amount_required: Text,
+  amount_not_zero: Text,
+  amount_ten_million: Text,
+  rate_positive: Text,
+  paid_by_required: Text,
+  paid_for_min1: Text,
+  no_zero_shares: Text,
+  amount_sum: Text,
+  percentage_sum: Text,
+}
+
+pub struct CategoriesUncategorized {
+  heading: Text,
+  general: Text,
+  payment: Text,
+}
+
+pub struct CategoriesEntertainment {
+  heading: Text,
+  entertainment: Text,
+  games: Text,
+  movies: Text,
+  music: Text,
+  sports: Text,
+}
+
+pub struct CategoriesFoodAndDrink {
+  heading: Text,
+  food_and_drink: Text,
+  dining_out: Text,
+  groceries: Text,
+  liquor: Text,
+}
+
+pub struct CategoriesHome {
+  heading: Text,
+  home: Text,
+  electronics: Text,
+  furniture: Text,
+  household_supplies: Text,
+  maintenance: Text,
+  mortgage: Text,
+  pets: Text,
+  rent: Text,
+  services: Text,
+}
+
+pub struct CategoriesLife {
+  heading: Text,
+  childcare: Text,
+  clothing: Text,
+  donation: Text,
+  education: Text,
+  gifts: Text,
+  insurance: Text,
+  medical_expenses: Text,
+  taxes: Text,
+}
+
+pub struct CategoriesTransportation {
+  heading: Text,
+  transportation: Text,
+  bicycle: Text,
+  bus_train: Text,
+  car: Text,
+  gas_fuel: Text,
+  hotel: Text,
+  parking: Text,
+  plane: Text,
+  taxi: Text,
+}
+
+pub struct CategoriesUtilities {
+  heading: Text,
+  utilities: Text,
+  cleaning: Text,
+  electricity: Text,
+  heat_gas: Text,
+  trash: Text,
+  tv_phone_internet: Text,
+  water: Text,
+}
+
+pub struct Categories {
+  search: Text,
+  no_category: Text,
+  uncategorized: CategoriesUncategorized,
+  entertainment: CategoriesEntertainment,
+  food_and_drink: CategoriesFoodAndDrink,
+  home: CategoriesHome,
+  life: CategoriesLife,
+  transportation: CategoriesTransportation,
+  utilities: CategoriesUtilities,
+}
+
+pub struct CurrenciesCustom {
+  heading: Text,
+}
+
+pub struct CurrenciesCommon {
+  heading: Text,
+}
+
+pub struct CurrenciesOther {
+  heading: Text,
+}
+
+pub struct Currencies {
+  search: Text,
+  no_currency: Text,
+  custom: CurrenciesCustom,
+  common: CurrenciesCommon,
+  other: CurrenciesOther,
+}
+
+pub struct Pwa {
+  update_title: Text,
+  update_description: Text,
+  reload: Text,
+}
+
+pub struct Words {
+  homepage: Homepage,
+  header: Header,
+  errors: Errors,
+  footer: Footer,
+  expenses: Expenses,
+  expense_card: ExpenseCard,
+  groups: Groups,
+  group_form: GroupForm,
+  delete_group_button: DeleteGroupButton,
+  delete_group_notice: DeleteGroupNotice,
+  expense_form: ExpenseForm,
+  expense_documents_input: ExpenseDocumentsInput,
+  create_from_receipt: CreateFromReceipt,
+  balances: Balances,
+  stats: Stats,
+  activity: Activity,
+  information: Information,
+  settings: Settings,
+  share: Share,
+  schema_errors: SchemaErrors,
+  categories: Categories,
+  currencies: Currencies,
+  pwa: Pwa,
+}
+
+pub let english: Words = Words { homepage: Homepage { title: "Share <strong>Expenses</strong> with <strong>Friends & Family</strong>", meta_title: "Spliit · Share Expenses with Friends & Family", description: "Welcome to your new <strong>Spliit</strong> instance !", button: HomepageButton { groups: "Go to groups", github: "GitHub" } }, header: Header { groups: "Groups" }, errors: Errors { title: "Something went wrong", group_title: "Couldn’t load this group", generic: "Please try again. If this keeps happening, reload the page.", reference: "Reference: {digest}", retry: "Try again" }, footer: Footer { made_in: "Made in Montréal, Québec 🇨🇦", built_by: "Built by <author>Sebastien Castiel</author> and <source>contributors</source>" }, expenses: Expenses { title: "Expenses", description: "Here are the expenses that you created for your group.", create: "Create expense", create_first: "Create the first one", no_expenses: "Your group doesn’t contain any expense yet.", export_: "Export", export_json: "Export to JSON", export_csv: "Export to CSV", search_placeholder: "Search for an expense…", active_user_modal: ExpensesActiveUserModal { title: "Who are you?", description: "Tell us which participant you are to let us customize how the information is displayed.", nobody: "I don’t want to select anyone", save: "Save changes", footer: "This setting can be changed later in the group settings." }, groups: ExpensesGroups { upcoming: "Upcoming", this_week: "This week", earlier_this_month: "Earlier this month", last_month: "Last month", earlier_this_year: "Earlier this year", last_year: "Last year", older: "Older" } }, expense_card: ExpenseCard { paid_by: "Paid by <strong>{paidBy}</strong> for <paidFor></paidFor>", everyone: "everyone", received_by: "Received by <strong>{paidBy}</strong> for <paidFor></paidFor>", your_balance: "Your balance:", not_involved: "You are not involved" }, groups: Groups { my_groups: "My groups", create: "Create", create_group: "Create group", loading_recent: "Loading recent groups…", load_error: "Could not load your groups. Try again.", retry: "Retry", no_recent: GroupsNoRecent { description: "You have not visited any group recently.", create: "Create one", or_ask: "or ask a friend to send you the link to an existing one." }, global_balance: GroupsGlobalBalance { title: "Your total balance", description: "Your combined balance across all your groups.", owed_to_you: "You are owed", you_owe: "You owe", settled_up: "You are all settled up across your groups.", load_error: "Could not load your total balance. Try again.", retry: "Retry" }, recent: "Recent groups", starred: "Starred groups", archived: "Archived groups", archive: "Archive group", unarchive: "Unarchive group", remove_recent: "Remove from recent groups", recent_removed_toast: GroupsRecentRemovedToast { title: "Group has been removed", description: "The group was removed from your recent groups list.", undo_alt: "Undo group removal", undo: "Undo" }, add_by_url: GroupsAddByURL { button: "Add by URL", title: "Add a group by URL", description: "If a group was shared with you, you can paste its URL here to add it to your list.", error_: "Oops, we are not able to find the group from the URL you provided…", url_mode: "Enter URL", qr_mode: "Scan QR", scanner: GroupsAddByURLScanner { start_camera: "Start Camera", stop_scanning: "Stop Scanning", permission_denied: "Camera permission denied. Please allow camera access to scan QR codes.", no_camera: "No camera found on this device.", camera_error: "Failed to start camera. Please try again.", permission_error: "Unable to access camera. Please check permissions." } }, not_found: GroupsNotFound { text: "This group does not exist.", link: "Go to recently visited groups" } }, group_form: GroupForm { title: "Group information", name_field: GroupFormNameField { label: "Group name", placeholder: "Summer vacations", description: "Enter a name for your group." }, information_field: GroupFormInformationField { label: "Group information", placeholder: "What information is relevant to group participants?" }, currency_field: GroupFormCurrencyField { label: "Currency symbol", placeholder: "$, €, £…", description: "We’ll use it to display amounts." }, currency_code_field: GroupFormCurrencyCodeField { label: "Main currency", create_description: "All amounts and balances will be in this currency.", edit_description: "All amounts and balances will be in this currency. Changing this will NOT convert expenses already entered, except when the currency has different \"minor units\" than the current one (e.g. changing from US Dollar to Japanese Yen)", custom_option: "Custom" }, participants: GroupFormParticipants { title: "Participants", description: "Enter the name for each participant.", protected_participant: "This participant is part of expenses, and can not be removed.", new: "New", add: "Add participant", john: "John", jane: "Jane", jack: "Jack" }, settings: GroupFormSettings { title: "Local settings", description: "These settings are set per-device, and are used to customize your experience.", active_user_field: GroupFormSettingsActiveUserField { label: "Active user", placeholder: "Select a participant", none: "None", description: "User used as default for paying expenses." }, save: "Save", saving: "Saving…", create: "Create", creating: "Creating…", cancel: "Cancel" }, delete: GroupFormDelete { title: "Delete group", description: "Deleting a group will result in a 30 days deactivation period, after which all data will be permanently deleted and unrecoverable." } }, delete_group_button: DeleteGroupButton { title: "Delete group", description: "Do you really want to delete this group? To confirm, please enter the group name below.", group_name_field: "Group name", error_toast: DeleteGroupButtonErrorToast { title: "Could not delete the group", description: "It may have been renamed or deleted in the meantime. Reload the page and try again." } }, delete_group_notice: DeleteGroupNotice { title: "Group scheduled for deletion", description: "This group was scheduled for deletion and will be permanently deleted on {date}. If you want to restore it, click the button below.", restore: "Restore group", past_deadline: "This group was scheduled for deletion and will be permanently deleted shortly. It can no longer be restored.", error_toast: DeleteGroupNoticeErrorToast { title: "Could not restore the group", description: "It may already have been restored, or its deletion date has passed. Reload the page to see its current state." } }, expense_form: ExpenseForm { income: ExpenseFormIncome { create: "Create income", edit: "Edit income", title_field: ExpenseFormIncomeTitleField { label: "Income title", placeholder: "Monday evening restaurant", description: "Enter a description for the income." }, date_field: ExpenseFormIncomeDateField { label: "Income date", description: "Enter the date the income was received." }, currency_field: ExpenseFormIncomeCurrencyField { label: "Currency of income", description: "The currency in which the income was received." }, category_field_description: "Select the income category.", paid_by_field: ExpenseFormIncomePaidByField { label: "Received by", description: "Select the participant who received the income." }, paid_for: ExpenseFormIncomePaidFor { title: "Received for", description: "Select who the income was received for." }, split_mode_description: "Select how to split the income.", attach_description: "See and attach receipts to the income." }, expense: ExpenseFormExpense { create: "Create expense", edit: "Edit expense", title_field: ExpenseFormExpenseTitleField { label: "Expense title", placeholder: "Monday evening restaurant", description: "Enter a description for the expense." }, date_field: ExpenseFormExpenseDateField { label: "Expense date", description: "Enter the date the expense was paid." }, currency_field: ExpenseFormExpenseCurrencyField { label: "Currency of expense", description: "The currency in which the expense was paid." }, category_field_description: "Select the expense category.", paid_by_field: ExpenseFormExpensePaidByField { label: "Paid by", placeholder: "Select a participant", description: "Select the participant who paid the expense." }, recurrence_rule: ExpenseFormExpenseRecurrenceRule { label: "Expense Recurrence", description: "Select how often the expense should repeat.", none: "None", daily: "Daily", weekly: "Weekly", monthly: "Monthly", yearly: "Yearly" }, paid_for: ExpenseFormExpensePaidFor { title: "Paid for", description: "Select who the expense was paid for." }, split_mode_description: "Select how to split the expense.", attach_description: "See and attach receipts to the expense." }, amount_field: ExpenseFormAmountField { label: "Amount" }, conversion_unavailable: "To set a different currency per expense and convert amounts, select a non-custom currency for the group.", original_amount_field: ExpenseFormOriginalAmountField { label: "Amount to convert", repayment_label: "Amount to transfer", repayment_description: "Converted from the amount above, which is what settles the balance." }, conversion_rate_field: ExpenseFormConversionRateField { use_api: "Use rates from Frankfurter", use_custom: "Use custom rate", label: "Exchange rate" }, conversion_rate_state: ExpenseFormConversionRateState { loading: "Getting exchange rates…", success: "Obtained rates:", error_: "Oops, we could not get the most recent rates.", stale_rate: "Using rate:", no_rate: "Enter a custom rate below.", currency_not_found: "Oops, Frankfurter does not have the rate for this currency at this day.", no_date: "Enter the expense date to get a conversion rate.", date_mismatch: "Rates from date: {date}", refresh: "Refresh", custom_rate: "Using custom rate" }, is_reimbursement_field: ExpenseFormIsReimbursementField { label: "This is a reimbursement" }, category_field: ExpenseFormCategoryField { label: "Category" }, notes_field: ExpenseFormNotesField { label: "Notes" }, select_none: "Select none", select_all: "Select all", shares: "share(s)", advanced_options: "Advanced splitting options…", split_mode_field: ExpenseFormSplitModeField { label: "Split mode", evenly: "Evenly", by_shares: "Unevenly – By shares", by_percentage: "Unevenly – By percentage", by_amount: "Unevenly – By amount", save_as_default: "Save as default splitting options" }, delete_popup: ExpenseFormDeletePopup { label: "Delete", title: "Delete this expense?", description: "Do you really want to delete this expense? This action is irreversible.", yes: "Yes", cancel: "Cancel" }, attach_documents: "Attach documents", create: "Create", creating: "Creating…", save: "Save", saving: "Saving…", cancel: "Cancel", reimbursement: "Reimbursement" }, expense_documents_input: ExpenseDocumentsInput { too_big_toast: ExpenseDocumentsInputTooBigToast { title: "The file is too big", description: "The maximum file size you can upload is {maxSize}. Yours is {size}." }, error_toast: ExpenseDocumentsInputErrorToast { title: "Error while uploading document", description: "Something wrong happened when uploading the document. Please retry later or select a different file.", retry: "Retry" } }, create_from_receipt: CreateFromReceipt { dialog: CreateFromReceiptDialog { trigger_title: "Create expense from receipt", title: "Create from receipt", description: "Extract the expense information from a receipt photo.", body: "Upload the photo of a receipt, and we’ll scan it to extract the expense information if we can.", select_image: "Select image…", title_label: "Title:", category_label: "Category:", amount_label: "Amount:", date_label: "Date:", edit_next: "You’ll be able to edit the expense information next.", continue: "Continue" }, unknown: "Unknown", too_big_toast: CreateFromReceiptTooBigToast { title: "The file is too big", description: "The maximum file size you can upload is {maxSize}. Yours is {size}." }, error_toast: CreateFromReceiptErrorToast { title: "Error while uploading document", description: "Something wrong happened when uploading the document. Please retry later or select a different file.", retry: "Retry" } }, balances: Balances { title: "Balances", description: "This is the amount that each participant paid or was paid for.", reimbursements: BalancesReimbursements { title: "Suggested reimbursements", description: "Here are suggestions for optimized reimbursements between participants.", no_imbursements: "It looks like your group doesn’t need any reimbursement 😁", owes: "<strong>{from}</strong> owes <strong>{to}</strong>", mark_as_paid: "Mark as paid" } }, stats: Stats { title: "Stats", range: StatsRange { label: "Period", all: "All time", this_month: "This month", last30: "Last 30 days", this_year: "This year", custom: "Custom range", from: "From", to: "To" }, totals: StatsTotals { title: "Totals", description: "Spending summary of the entire group.", group_spendings: "Total group spendings", group_earnings: "Total group earnings", your_spendings: "Your total spendings", your_earnings: "Your total earnings", your_share: "Your total share" }, summary: StatsSummary { title: "Summary", description: "Key figures for the selected period.", empty: "There are no expenses yet.", expense_count: "Expenses", average_expense: "Average expense", largest_expense: "Largest expense", active_span: "Active period" }, over_time: StatsOverTime { title: "Spending over time", description: "Total group spending per month. Select a month to see its expenses.", empty: "There are no expenses yet.", show_expenses: "Show expenses for {month}", details_description: "Expenses in this month for the selected period.", details_empty: "There are no expenses in this month." }, by_participant: StatsByParticipant { title: "Spending by participant", description: "How much each participant paid and their share of the expenses.", empty: "There are no expenses yet.", participant: "Participant", paid: "Paid", count: "Count", share: "Share" }, by_category: StatsByCategory { title: "Spending by category", description: "Total amount spent in each category. Select a category to see its expenses.", empty: "There are no expenses yet.", show_expenses: "Show expenses for {category}", details_description: "Expenses in this category for the selected period.", details_empty: "There are no expenses in this category." }, recurring: StatsRecurring { title: "Recurring expenses", description: "Estimated cost of the group's active recurring expenses.", estimated_monthly: "Estimated monthly cost", estimated_yearly: "{amount} per year", period: StatsRecurringPeriod { daily: "{count, plural, one {# daily expense} other {# daily expenses}}", weekly: "{count, plural, one {# weekly expense} other {# weekly expenses}}", monthly: "{count, plural, one {# monthly expense} other {# monthly expenses}}", yearly: "{count, plural, one {# yearly expense} other {# yearly expenses}}" } }, monthly_spending: StatsMonthlySpending { title: "Monthly spending", description: "Spending by month and category for the selected period.", grouping_label: "Category grouping", chart_type_label: "Chart type", stacked_title: "Monthly categories", round_amounts_label: "Round amounts", no_data: "No spending data yet.", chart_types: StatsMonthlySpendingChartTypes { bars: "Stacked bars", columns: "Stacked columns" }, grouping_options: StatsMonthlySpendingGroupingOptions { category_group: "Categories", category: "Detailed" } } }, activity: Activity { title: "Activity", description: "Overview of all activity in this group.", no_activity: "There is not yet any activity in your group.", someone: "Someone", settings_modified: "Group settings were modified by <strong>{participant}</strong>.", expense_created: "Expense <em>{expense}</em> created by <strong>{participant}</strong>.", expense_updated: "Expense <em>{expense}</em> updated by <strong>{participant}</strong>.", expense_deleted: "Expense <em>{expense}</em> deleted by <strong>{participant}</strong>.", groups: ActivityGroups { today: "Today", yesterday: "Yesterday", earlier_this_week: "Earlier this week", last_week: "Last week", earlier_this_month: "Earlier this month", last_month: "Last month", earlier_this_year: "Earlier this year", last_year: "Last year", older: "Older" }, group_deletion_scheduled: "Group scheduled for deletion by <strong>{participant}</strong>.", group_restored: "Group restored by <strong>{participant}</strong>." }, information: Information { title: "Information", description: "Use this place to add any information that can be relevant to the group participants.", empty: "No group information yet." }, settings: Settings { title: "Settings" }, share: Share { title: "Share", description: "For other participants to see the group and add expenses, share its URL with them.", copy_link: "Copy link", share_link: "Share link", warning: "Warning!", warning_help: "Every person with the group URL will be able to see and edit expenses. Share with caution!", qr_code: ShareQrCode { title: "Share via QR Code", description: "Scan this QR code to open the group on any device.", download: "Download QR Code" } }, schema_errors: SchemaErrors { min1: "Enter at least one character.", min2: "Enter at least two characters.", max5: "Enter at most five characters.", max50: "Enter at most 50 characters.", max200: "Enter at most 200 characters.", max5000: "Enter at most 5,000 characters.", max10000: "Enter at most 10,000 characters.", duplicate_participant_name: "Another participant already has this name.", title_required: "Please enter a title.", invalid_number: "Invalid number.", amount_required: "You must enter an amount.", amount_not_zero: "The amount must not be zero.", amount_ten_million: "The amount must be lower than 10,000,000.", rate_positive: "The rate must be strictly greater than zero.", paid_by_required: "You must select a participant.", paid_for_min1: "The expense must be paid for at least one participant.", no_zero_shares: "All shares must be higher than 0.", amount_sum: "The amounts add up to {sum}, {difference} {direction, select, over {more} other {less}} than the expense amount ({amount}).", percentage_sum: "The percentages add up to {sum}%, {difference}% {direction, select, over {more} other {less}} than 100%." }, categories: Categories { search: "Search category...", no_category: "No category found.", uncategorized: CategoriesUncategorized { heading: "Uncategorized", general: "General", payment: "Payment" }, entertainment: CategoriesEntertainment { heading: "Entertainment", entertainment: "Entertainment", games: "Games", movies: "Movies", music: "Music", sports: "Sports" }, food_and_drink: CategoriesFoodAndDrink { heading: "Food and Drink", food_and_drink: "Food and Drink", dining_out: "Dining Out", groceries: "Groceries", liquor: "Liquor" }, home: CategoriesHome { heading: "Home", home: "Home", electronics: "Electronics", furniture: "Furniture", household_supplies: "Household Supplies", maintenance: "Maintenance", mortgage: "Mortgage", pets: "Pets", rent: "Rent", services: "Services" }, life: CategoriesLife { heading: "Life", childcare: "Childcare", clothing: "Clothing", donation: "Donation", education: "Education", gifts: "Gifts", insurance: "Insurance", medical_expenses: "Medical Expenses", taxes: "Taxes" }, transportation: CategoriesTransportation { heading: "Transportation", transportation: "Transportation", bicycle: "Bicycle", bus_train: "Bus/Train", car: "Car", gas_fuel: "Gas/Fuel", hotel: "Hotel", parking: "Parking", plane: "Plane", taxi: "Taxi" }, utilities: CategoriesUtilities { heading: "Utilities", utilities: "Utilities", cleaning: "Cleaning", electricity: "Electricity", heat_gas: "Heat/Gas", trash: "Trash", tv_phone_internet: "TV/Phone/Internet", water: "Water" } }, currencies: Currencies { search: "Search currency...", no_currency: "No currencies found.", custom: CurrenciesCustom { heading: "Custom" }, common: CurrenciesCommon { heading: "Most common" }, other: CurrenciesOther { heading: "Other currencies" } }, pwa: Pwa { update_title: "Update available", update_description: "A new version of Spliit is available.", reload: "Reload" } }

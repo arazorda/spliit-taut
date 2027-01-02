@@ -1,0 +1,161 @@
+-- The tables of the original (prisma/schema.prisma). Version 1 leaves a database alone that the original has made.
+module Spliit.Tables
+realm server
+
+import Std.Sql
+
+pub let all: Array(Std.Sql.Migration) = [
+  Std.Sql.Migration {
+    version: 1,
+    name: "start",
+    sql: \\DO $start$ BEGIN
+    \\IF to_regclass('"Group"') IS NULL THEN
+    \\CREATE TYPE "ActivityType" AS ENUM (
+    \\    'UPDATE_GROUP',
+    \\    'CREATE_EXPENSE',
+    \\    'UPDATE_EXPENSE',
+    \\    'DELETE_EXPENSE',
+    \\    'SCHEDULE_GROUP_DELETION',
+    \\    'RESTORE_GROUP'
+    \\);
+    \\CREATE TYPE "RecurrenceRule" AS ENUM (
+    \\    'NONE',
+    \\    'DAILY',
+    \\    'WEEKLY',
+    \\    'MONTHLY',
+    \\    'YEARLY'
+    \\);
+    \\CREATE TYPE "SplitMode" AS ENUM (
+    \\    'EVENLY',
+    \\    'BY_SHARES',
+    \\    'BY_PERCENTAGE',
+    \\    'BY_AMOUNT'
+    \\);
+    \\CREATE TABLE "Activity" (
+    \\    id text NOT NULL,
+    \\    "groupId" text NOT NULL,
+    \\    "time" timestamp(3) without time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    \\    "activityType" "ActivityType" NOT NULL,
+    \\    "participantId" text,
+    \\    "expenseId" text,
+    \\    data text
+    \\);
+    \\CREATE TABLE "Category" (
+    \\    id integer NOT NULL,
+    \\    "grouping" text NOT NULL,
+    \\    name text NOT NULL
+    \\);
+    \\CREATE SEQUENCE "Category_id_seq"
+    \\    AS integer
+    \\    START WITH 1
+    \\    INCREMENT BY 1
+    \\    NO MINVALUE
+    \\    NO MAXVALUE
+    \\    CACHE 1;
+    \\ALTER SEQUENCE "Category_id_seq" OWNED BY "Category".id;
+    \\CREATE TABLE "Expense" (
+    \\    id text NOT NULL,
+    \\    title text NOT NULL,
+    \\    amount integer NOT NULL,
+    \\    "paidById" text NOT NULL,
+    \\    "groupId" text NOT NULL,
+    \\    "isReimbursement" boolean DEFAULT false NOT NULL,
+    \\    "createdAt" timestamp(3) without time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    \\    "splitMode" "SplitMode" DEFAULT 'EVENLY'::"SplitMode" NOT NULL,
+    \\    "expenseDate" date DEFAULT CURRENT_DATE NOT NULL,
+    \\    "categoryId" integer DEFAULT 0 NOT NULL,
+    \\    notes text,
+    \\    "recurrenceRule" "RecurrenceRule" DEFAULT 'NONE'::"RecurrenceRule",
+    \\    "recurringExpenseLinkId" text,
+    \\    "conversionRate" numeric(65,30),
+    \\    "originalAmount" integer,
+    \\    "originalCurrency" text
+    \\);
+    \\CREATE TABLE "ExpenseDocument" (
+    \\    id text NOT NULL,
+    \\    url text NOT NULL,
+    \\    "expenseId" text,
+    \\    height integer NOT NULL,
+    \\    width integer NOT NULL
+    \\);
+    \\CREATE TABLE "ExpensePaidFor" (
+    \\    "expenseId" text NOT NULL,
+    \\    "participantId" text NOT NULL,
+    \\    shares integer DEFAULT 1 NOT NULL
+    \\);
+    \\CREATE TABLE "Group" (
+    \\    id text NOT NULL,
+    \\    name text NOT NULL,
+    \\    currency text DEFAULT '$'::text NOT NULL,
+    \\    "createdAt" timestamp(3) without time zone DEFAULT CURRENT_TIMESTAMP NOT NULL,
+    \\    information text,
+    \\    "currencyCode" text,
+    \\    "deleteAt" timestamp(3) without time zone
+    \\);
+    \\CREATE TABLE "Participant" (
+    \\    id text NOT NULL,
+    \\    name text NOT NULL,
+    \\    "groupId" text NOT NULL
+    \\);
+    \\CREATE TABLE "RecurringExpenseLink" (
+    \\    id text NOT NULL,
+    \\    "groupId" text NOT NULL,
+    \\    "currentFrameExpenseId" text NOT NULL,
+    \\    "nextExpenseCreatedAt" timestamp(3) without time zone,
+    \\    "nextExpenseDate" timestamp(3) without time zone NOT NULL,
+    \\    "anchorDay" integer
+    \\);
+    \\ALTER TABLE "Category" ALTER COLUMN id SET DEFAULT nextval('"Category_id_seq"'::regclass);
+    \\ALTER TABLE "Activity"
+    \\    ADD CONSTRAINT "Activity_pkey" PRIMARY KEY (id);
+    \\ALTER TABLE "Category"
+    \\    ADD CONSTRAINT "Category_pkey" PRIMARY KEY (id);
+    \\ALTER TABLE "ExpenseDocument"
+    \\    ADD CONSTRAINT "ExpenseDocument_pkey" PRIMARY KEY (id);
+    \\ALTER TABLE "ExpensePaidFor"
+    \\    ADD CONSTRAINT "ExpensePaidFor_pkey" PRIMARY KEY ("expenseId", "participantId");
+    \\ALTER TABLE "Expense"
+    \\    ADD CONSTRAINT "Expense_pkey" PRIMARY KEY (id);
+    \\ALTER TABLE "Group"
+    \\    ADD CONSTRAINT "Group_pkey" PRIMARY KEY (id);
+    \\ALTER TABLE "Participant"
+    \\    ADD CONSTRAINT "Participant_pkey" PRIMARY KEY (id);
+    \\ALTER TABLE "RecurringExpenseLink"
+    \\    ADD CONSTRAINT "RecurringExpenseLink_pkey" PRIMARY KEY (id);
+    \\CREATE UNIQUE INDEX "RecurringExpenseLink_currentFrameExpenseId_key" ON "RecurringExpenseLink" USING btree ("currentFrameExpenseId");
+    \\CREATE INDEX "RecurringExpenseLink_groupId_idx" ON "RecurringExpenseLink" USING btree ("groupId");
+    \\CREATE INDEX "RecurringExpenseLink_groupId_nextExpenseCreatedAt_nextExpen_idx" ON "RecurringExpenseLink" USING btree ("groupId", "nextExpenseCreatedAt", "nextExpenseDate" DESC);
+    \\ALTER TABLE "Activity"
+    \\    ADD CONSTRAINT "Activity_groupId_fkey" FOREIGN KEY ("groupId") REFERENCES "Group"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+    \\ALTER TABLE "ExpenseDocument"
+    \\    ADD CONSTRAINT "ExpenseDocument_expenseId_fkey" FOREIGN KEY ("expenseId") REFERENCES "Expense"(id) ON UPDATE CASCADE ON DELETE SET NULL;
+    \\ALTER TABLE "ExpensePaidFor"
+    \\    ADD CONSTRAINT "ExpensePaidFor_expenseId_fkey" FOREIGN KEY ("expenseId") REFERENCES "Expense"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+    \\ALTER TABLE "ExpensePaidFor"
+    \\    ADD CONSTRAINT "ExpensePaidFor_participantId_fkey" FOREIGN KEY ("participantId") REFERENCES "Participant"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+    \\ALTER TABLE "Expense"
+    \\    ADD CONSTRAINT "Expense_categoryId_fkey" FOREIGN KEY ("categoryId") REFERENCES "Category"(id) ON UPDATE CASCADE ON DELETE RESTRICT;
+    \\ALTER TABLE "Expense"
+    \\    ADD CONSTRAINT "Expense_groupId_fkey" FOREIGN KEY ("groupId") REFERENCES "Group"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+    \\ALTER TABLE "Expense"
+    \\    ADD CONSTRAINT "Expense_paidById_fkey" FOREIGN KEY ("paidById") REFERENCES "Participant"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+    \\ALTER TABLE "Participant"
+    \\    ADD CONSTRAINT "Participant_groupId_fkey" FOREIGN KEY ("groupId") REFERENCES "Group"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+    \\ALTER TABLE "RecurringExpenseLink"
+    \\    ADD CONSTRAINT "RecurringExpenseLink_currentFrameExpenseId_fkey" FOREIGN KEY ("currentFrameExpenseId") REFERENCES "Expense"(id) ON UPDATE CASCADE ON DELETE CASCADE;
+    \\INSERT INTO "Category" (id, "grouping", name) VALUES (0, 'Uncategorized', 'General'), (1, 'Uncategorized', 'Payment'), (2, 'Entertainment', 'Entertainment'), (3, 'Entertainment', 'Games'), (4, 'Entertainment', 'Movies'), (5, 'Entertainment', 'Music'), (6, 'Entertainment', 'Sports'), (7, 'Food and Drink', 'Food and Drink'), (8, 'Food and Drink', 'Dining Out'), (9, 'Food and Drink', 'Groceries'), (10, 'Food and Drink', 'Liquor'), (11, 'Home', 'Home'), (12, 'Home', 'Electronics'), (13, 'Home', 'Furniture'), (14, 'Home', 'Household Supplies'), (15, 'Home', 'Maintenance'), (16, 'Home', 'Mortgage'), (17, 'Home', 'Pets'), (18, 'Home', 'Rent'), (19, 'Home', 'Services'), (20, 'Life', 'Childcare'), (21, 'Life', 'Clothing'), (22, 'Life', 'Education'), (23, 'Life', 'Gifts'), (24, 'Life', 'Insurance'), (25, 'Life', 'Medical Expenses'), (26, 'Life', 'Taxes'), (27, 'Transportation', 'Transportation'), (28, 'Transportation', 'Bicycle'), (29, 'Transportation', 'Bus/Train'), (30, 'Transportation', 'Car'), (31, 'Transportation', 'Gas/Fuel'), (32, 'Transportation', 'Hotel'), (33, 'Transportation', 'Parking'), (34, 'Transportation', 'Plane'), (35, 'Transportation', 'Taxi'), (36, 'Utilities', 'Utilities'), (37, 'Utilities', 'Cleaning'), (38, 'Utilities', 'Electricity'), (39, 'Utilities', 'Heat/Gas'), (40, 'Utilities', 'Trash'), (41, 'Utilities', 'TV/Phone/Internet'), (42, 'Utilities', 'Water'), (43, 'Life', 'Donation');
+    \\END IF;
+    \\END $start$;
+    ,
+  },
+  -- The original finds the expenses of a group by reading all expenses of all groups.
+  Std.Sql.Migration {
+    version: 2,
+    name: "indexes",
+    sql: \\CREATE INDEX IF NOT EXISTS participant_group ON "Participant" ("groupId");
+    \\CREATE INDEX IF NOT EXISTS expense_list ON "Expense" ("groupId", "expenseDate" DESC, "createdAt" DESC);
+    \\CREATE INDEX IF NOT EXISTS activity_list ON "Activity" ("groupId", "time" DESC);
+    \\CREATE INDEX IF NOT EXISTS document_expense ON "ExpenseDocument" ("expenseId");
+    ,
+  },
+]

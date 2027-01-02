@@ -1,0 +1,166 @@
+module Spliit.Routes
+realm shared
+
+import Core.Array
+import Core.Option
+import Core.Text
+import Std.Ui.Router
+
+pub type Tab =
+  | Expenses
+  | Balances
+  | Information
+  | Stats
+  | Activity
+  | Settings
+
+pub let tabs: Array(Tab) = [Tab.Expenses, Tab.Balances, Tab.Information, Tab.Stats, Tab.Activity, Tab.Settings]
+
+-- What the "Mark as paid" link fills in.
+pub struct Prefill {
+  from: Text,
+  to: Text,
+  amount: Text,
+}
+
+pub type Route =
+  | Home
+  | Groups
+  | CreateGroup
+  | Group { id: Text, tab: Tab }
+  | CreateExpense { id: Text, prefill: Option(Prefill) }
+  | EditExpense { id: Text, expense: Text }
+  | Missing(Text)
+
+pub fn tab_path(
+  _ tab: Tab,
+) -> Text
+= match tab {
+  Tab.Expenses => "expenses",
+  Tab.Balances => "balances",
+  Tab.Information => "information",
+  Tab.Stats => "stats",
+  Tab.Activity => "activity",
+  Tab.Settings => "edit",
+}
+
+fn tab_of(
+  _ path: Text,
+) -> Option(Tab)
+= Array.find(tabs, fn(t) => tab_path(t) == path)
+
+fn given(
+  _ query: Array((Text, Text)),
+  name: Text,
+) -> Text
+= match Array.find(query, fn(field) => field.0 == name) {
+  Some(field) => field.1,
+  None => "",
+}
+
+pub fn parse(
+  url: Std.Ui.Router.UrlPath,
+) -> Option(Route)
+= {
+  let parts = Array.filter(Text.split(url.path, "/"), fn(p) => !Text.is_empty(p))
+  let count = Array.len(parts)
+  let missing = Route.Missing(url.path)
+  Some(
+    if count == 0 {
+      Route.Home
+    } else if parts[0] != "groups" || count > 5 {
+      missing
+    } else if count == 1 {
+      Route.Groups
+    } else if count == 2 {
+      if parts[1] == "create" {
+        Route.CreateGroup
+      } else {
+        Route.Group { id: parts[1], tab: Tab.Expenses }
+      }
+    } else if count == 3 {
+      match tab_of(parts[2]) {
+        Some(tab) => Route.Group { id: parts[1], tab: tab },
+        None => missing,
+      }
+    } else if count == 4 && parts[2] == "expenses" && parts[3] == "create" {
+      Route.CreateExpense {
+        id: parts[1],
+        prefill: if given(url.query, name: "reimbursement") == "yes" {
+          Some(Prefill { from: given(url.query, name: "from"), to: given(url.query, name: "to"), amount: given(url.query, name: "amount") })
+        } else {
+          None
+        },
+      }
+    } else if count == 5 && parts[2] == "expenses" && parts[4] == "edit" {
+      Route.EditExpense { id: parts[1], expense: parts[3] }
+    } else {
+      missing
+    },
+  )
+}
+
+pub fn print(
+  route: Route,
+) -> Std.Ui.Router.UrlPath
+= match route {
+  Route.Home => Std.Ui.Router.simple_url("/"),
+  Route.Groups => Std.Ui.Router.simple_url("/groups"),
+  Route.CreateGroup => Std.Ui.Router.simple_url("/groups/create"),
+  Route.Group { id, tab } => Std.Ui.Router.simple_url("/groups/" ++ id ++ "/" ++ tab_path(tab)),
+  Route.CreateExpense { id, prefill } => Std.Ui.Router.UrlPath {
+    path: "/groups/" ++ id ++ "/expenses/create",
+    query: match prefill {
+      Some(p) => [("reimbursement", "yes"), ("from", p.from), ("to", p.to), ("amount", p.amount)],
+      None => [],
+    },
+    hash: "",
+  },
+  Route.EditExpense { id, expense } => Std.Ui.Router.simple_url("/groups/" ++ id ++ "/expenses/" ++ expense ++ "/edit"),
+  Route.Missing(path) => Std.Ui.Router.simple_url(path),
+}
+
+-- The group whose data the page needs.
+pub fn group_id(
+  _ route: Route,
+) -> Option(Text)
+= match route {
+  Route.Group { id, .. } | Route.CreateExpense { id, .. } | Route.EditExpense { id, .. } => Some(id),
+  Route.Home | Route.Groups | Route.CreateGroup | Route.Missing(_) => None,
+}
+
+-- The page with the list of expenses.
+pub fn is_list(
+  _ route: Route,
+) -> Bool
+= match route {
+  Route.Group { tab, .. } => tab == Tab.Expenses,
+  Route.Home | Route.Groups | Route.CreateGroup | Route.CreateExpense { .. } | Route.EditExpense { .. } | Route.Missing(_) => false,
+}
+
+pub fn is_settings(
+  _ route: Route,
+) -> Bool
+= match route {
+  Route.Group { tab, .. } => tab == Tab.Settings,
+  Route.Home | Route.Groups | Route.CreateGroup | Route.CreateExpense { .. } | Route.EditExpense { .. } | Route.Missing(_) => false,
+}
+
+pub fn is_activity(
+  _ route: Route,
+) -> Bool
+= match route {
+  Route.Group { tab, .. } => tab == Tab.Activity,
+  Route.Home | Route.Groups | Route.CreateGroup | Route.CreateExpense { .. } | Route.EditExpense { .. } | Route.Missing(_) => false,
+}
+
+-- The expense that the page needs, or "".
+pub fn expense_id(
+  _ route: Route,
+) -> Text
+= match route {
+  Route.EditExpense { expense, .. } => expense,
+  Route.Home | Route.Groups | Route.CreateGroup | Route.Group { .. } | Route.CreateExpense { .. } | Route.Missing(_) => "",
+}
+
+test "every address reads back" = Array.all([Route.Home, Route.Groups, Route.CreateGroup, Route.Group { id: "a_-1", tab: Tab.Settings }, Route.CreateExpense { id: "g", prefill: Some(Prefill { from: "x", to: "y", amount: "12" }) }, Route.CreateExpense { id: "g", prefill: None }, Route.EditExpense { id: "g", expense: "e" }, Route.Missing("/groups/g/other")], fn(r) => parse(url: print(route: r)) == Some(r))

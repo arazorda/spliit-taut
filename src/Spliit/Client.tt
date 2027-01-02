@@ -1,0 +1,318 @@
+module Spliit.Client
+realm client
+
+import Core.Array
+import Core.Int
+import Core.Option
+import Core.Text
+import Core.Time
+import Spliit.Api
+import Spliit.Group
+import Spliit.Id
+import Spliit.Machine
+import Spliit.Routes
+import Spliit.View
+import Std.Clock
+import Std.Host.Client
+import Std.Http
+import Std.Router
+import Std.Storage
+import Std.Ui.Route
+import Std.Ui.Router
+import Std.Ui.Sub
+import TautIntl.Browser
+import TautIntl.Show
+
+@derive(Schema)
+struct RecentRow {
+  id: Text,
+  name: Text,
+}
+
+let texts: Schema(Array(Text)) = Array.schema(Text.schema)
+
+let new_active: Text = "newGroup-activeUser"
+
+fn stored(
+  _ key: Text,
+) -> Text
+  uses { Host }
+= match Std.Storage.local_get(key: key) {
+  Ok(Some(value)) => value,
+  Ok(None) => "",
+  Fail(_why) => "",
+}
+
+-- Who uses this browser. The form for a new group leaves a name behind, which becomes the id of that participant here.
+fn read_active(
+  group: Spliit.Group.Group,
+) -> Text
+  uses { Host, Write }
+= {
+  let key = group.id ++ "-activeUser"
+  let name = stored(new_active)
+  if !Text.is_empty(name) {
+    let _ = Std.Storage.local_remove(key: new_active)
+    let who = if name == "None" {
+      name
+    } else {
+      match Array.find(group.participants, fn(p) => p.name == name) {
+        Some(found) => found.id,
+        None => "",
+      }
+    }
+    if !Text.is_empty(who) {
+      let _ = Std.Storage.local_set(key: key, value: who)
+    }
+  }
+  stored(key)
+}
+
+fn read_recent() -> Array(Spliit.Machine.Recent)
+  uses { Host }
+= match Json.parse(Array.schema(RecentRow.schema), stored("recentGroups")) {
+  Some(rows) => Array.map(rows, fn(r) => Spliit.Machine.Recent { id: r.id, name: r.name }),
+  None => [],
+}
+
+fn write_recent(
+  recent: Array(Spliit.Machine.Recent),
+) -> Unit
+  uses { Host, Write }
+= {
+  let _ = Std.Storage.local_set(key: "recentGroups", value: Std.Http.encode_json(schema: Array.schema(RecentRow.schema), value: Array.map(recent, fn(r) => RecentRow { id: r.id, name: r.name })))
+}
+
+-- Puts the group at the top of the list of recent ones.
+fn remember(
+  group: Spliit.Group.Group,
+) -> Unit
+  uses { Host, Write }
+= {
+  let recent = read_recent()
+  let now = Spliit.Machine.Recent { id: group.id, name: group.name }
+  if Array.first(recent) != Some(now) {
+    write_recent(recent: Array.concat([now], ys: Array.filter(recent, fn(r) => r.id != group.id)))
+  }
+}
+
+fn read_ids(
+  _ key: Text,
+) -> Array(Text)
+  uses { Host }
+= Option.with_default(Json.parse(texts, stored(key)), default: [])
+
+fn read_shelf() -> Spliit.Machine.Shelf
+  uses { Host }
+= {
+  let recent = read_recent()
+  let users = Array.map(
+    recent,
+    fn(r) => Spliit.Group.Seen {
+      group: r.id,
+      participant: match stored(r.id ++ "-activeUser") {
+        "None" => "",
+        who => who,
+      },
+    },
+  )
+  Spliit.Machine.Shelf { recent: recent, starred: read_ids("starredGroups"), archived: read_ids("archivedGroups"), users: users }
+}
+
+fn write_shelf(
+  shelf: Spliit.Machine.Shelf,
+) -> Unit
+  uses { Host, Write }
+= {
+  write_recent(recent: shelf.recent)
+  let _ = Std.Storage.local_set(key: "starredGroups", value: Std.Http.encode_json(schema: texts, value: shelf.starred))
+  let _ = Std.Storage.local_set(key: "archivedGroups", value: Std.Http.encode_json(schema: texts, value: shelf.archived))
+}
+
+-- The id in a link to a group of this site, or "".
+fn id_in(
+  _ url: Text,
+) -> Text
+  uses { Host }
+= {
+  let path = match Text.split_once(Text.trim(url), Std.Router.origin()) {
+    Some((before, after)) => if Text.is_empty(before) {
+      after
+    } else {
+      ""
+    },
+    None => Text.trim(url),
+  }
+  if Text.starts_with(path, "/groups/") {
+    let rest = Array.get(Text.split(path, "/"), 2)
+    Array.get(Text.split(Array.get(Text.split(rest, "?"), 0), "#"), 0)
+  } else {
+    ""
+  }
+}
+
+-- The page after a change to an expense, or that it failed.
+fn saved(
+  send: fn() -> Spliit.Group.Page fails Spliit.Api.Refused uses { Async, Write },
+) -> Spliit.Machine.ServerMsg
+  uses { Async, Write }
+= try {
+  Spliit.Machine.ServerMsg.ExpenseMade(send().await?)
+} catch {
+  Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => Spliit.Machine.ServerMsg.SendFailed,
+}
+
+fn perform(
+  cmd: Spliit.Machine.Cmd,
+) -> Spliit.Machine.ServerMsg
+  uses { Host, Async, Write }
+= match cmd {
+  Spliit.Machine.Cmd.MakeId => match with_layer(Std.Host.Client.LiveRandom, fn() => Outcome.attempt(fn() => Spliit.Id.fresh()?)) {
+    Ok(id) => Spliit.Machine.ServerMsg.IdMade(id),
+    Fail(_why) => Spliit.Machine.ServerMsg.Nothing,
+  },
+  Spliit.Machine.Cmd.ReadActive(group) => {
+    remember(group: group)
+    Spliit.Machine.ServerMsg.ActiveRead { group: group.id, active: read_active(group: group) }
+  },
+  Spliit.Machine.Cmd.SetActive { group, active } => {
+    let _ = Std.Storage.local_set(key: group ++ "-activeUser", value: active)
+    Spliit.Machine.ServerMsg.ActiveRead { group: group, active: active }
+  },
+  Spliit.Machine.Cmd.ReadShelf => Spliit.Machine.ServerMsg.ShelfRead(read_shelf()),
+  Spliit.Machine.Cmd.WriteShelf(shelf) => {
+    write_shelf(shelf: shelf)
+    Spliit.Machine.ServerMsg.Nothing
+  },
+  Spliit.Machine.Cmd.ReadClock => {
+    let zone = TautIntl.Browser.time_zone()
+    let now = with_layer(Std.Host.Client.LiveClock, fn() => Core.Time.instant_to_ms(t: Std.Clock.Clock.now()))
+    Spliit.Machine.ServerMsg.ClockRead { zone: zone, today: TautIntl.Show.day_at(zone: zone, at: now) }
+  },
+  Spliit.Machine.Cmd.FindGroup(url) => {
+    let id = id_in(url)
+    try {
+      match Spliit.Api.group_page(id: id, expense: "").await? {
+        Some(page) => Spliit.Machine.ServerMsg.UrlFound(Some(Spliit.Machine.Recent { id: page.group.id, name: page.group.name })),
+        None => Spliit.Machine.ServerMsg.UrlFound(None),
+      }
+    } catch {
+      Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => Spliit.Machine.ServerMsg.UrlFound(None),
+    }
+  },
+  Spliit.Machine.Cmd.SaveGroup { group, by, input, active } => try {
+    let page = Spliit.Api.update_group(group: group, by: by, input: input).await?
+    let who = match Array.find(page.group.participants, fn(p) => p.name == active) {
+      Some(found) => found.id,
+      None => "None",
+    }
+    let _ = Std.Storage.local_set(key: group ++ "-activeUser", value: who)
+    Spliit.Machine.ServerMsg.GroupSaved { page: page, active: who }
+  } catch {
+    Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => Spliit.Machine.ServerMsg.SendFailed,
+  },
+  Spliit.Machine.Cmd.MakeGroup { input, active } => {
+    let _ = Std.Storage.local_set(
+      key: new_active,
+      value: if Text.is_empty(active) {
+        "None"
+      } else {
+        active
+      },
+    )
+    try {
+      Spliit.Machine.ServerMsg.GroupMade(Spliit.Api.create_group(input: input).await?)
+    } catch {
+      Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => Spliit.Machine.ServerMsg.SendFailed,
+    }
+  },
+  Spliit.Machine.Cmd.MakeExpense { group, by, input } => saved(send: fn() => Spliit.Api.create_expense(group: group, by: by, input: input).await?).await,
+  Spliit.Machine.Cmd.ChangeExpense { group, by, input } => saved(send: fn() => Spliit.Api.update_expense(group: group, by: by, input: input).await?).await,
+  Spliit.Machine.Cmd.RemoveExpense { group, by, expense } => saved(send: fn() => Spliit.Api.delete_expense(group: group, by: by, expense: expense).await?).await,
+  Spliit.Machine.Cmd.CatchUp(id) => try {
+    Spliit.Machine.ServerMsg.CaughtUp(Spliit.Api.catch_up(id: id).await?)
+  } catch {
+    Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => Spliit.Machine.ServerMsg.Nothing,
+  },
+}
+
+fn load(
+  need: Spliit.Machine.Need,
+) -> Spliit.Machine.ServerMsg
+  uses { Async }
+= match need {
+  Spliit.Machine.Need.Page { id, expense, .. } => try {
+    Spliit.Machine.ServerMsg.Loaded { id: id, page: Spliit.Api.group_page(id: id, expense: expense).await? }
+  } catch {
+    Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => Spliit.Machine.ServerMsg.LoadFailed(id),
+  },
+  Spliit.Machine.Need.Part { id, filter, offset, .. } => try {
+    Spliit.Machine.ServerMsg.PartLoaded { id: id, filter: filter, offset: offset, part: Spliit.Api.more_expenses(group: id, filter: filter, offset: offset).await? }
+  } catch {
+    Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => Spliit.Machine.ServerMsg.PartFailed,
+  },
+  Spliit.Machine.Need.Cards { seen, .. } => try {
+    Spliit.Machine.ServerMsg.CardsLoaded { seen: seen, cards: Spliit.Api.group_cards(seen: seen).await? }
+  } catch {
+    Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => Spliit.Machine.ServerMsg.AsideFailed,
+  },
+  Spliit.Machine.Need.Entries { id, offset, .. } => try {
+    Spliit.Machine.ServerMsg.LogLoaded { id: id, offset: offset, log: Spliit.Api.activities(group: id, offset: offset).await? }
+  } catch {
+    Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => Spliit.Machine.ServerMsg.AsideFailed,
+  },
+}
+
+-- The end of the list asks for more, and a pause in the typing starts the search.
+fn sources(
+  state: Spliit.Machine.State,
+) -> Array(Std.Ui.Sub.Sub(Spliit.Machine.ServerMsg))
+= match Spliit.Machine.page_of(state) {
+  Some(page) => if Spliit.Routes.is_list(state.route) {
+    let part = Spliit.Machine.listed(state, page: page)
+    let more = if part.has_more && state.part == None {
+      [Std.Ui.Sub.in_view("more " ++ Int.to_text(Array.len(part.expenses)) ++ " " ++ state.search, id: "more", msg: fn(is_seen) => Spliit.Machine.ServerMsg.EndSeen(is_seen))]
+    } else {
+      []
+    }
+    match Spliit.Machine.unsent(state) {
+      Some(words) => [Std.Ui.Sub.every("search " ++ words, ms: 200, msg: fn(_now) => Spliit.Machine.ServerMsg.SearchDue(words))],
+      None => more,
+    }
+  } else if Spliit.Routes.is_activity(state.route) {
+    match state.log {
+      Some(log) => if log.has_more && state.aside == None {
+        [Std.Ui.Sub.in_view("entries " ++ Int.to_text(Array.len(log.entries)), id: "more", msg: fn(is_seen) => Spliit.Machine.ServerMsg.EndSeen(is_seen))]
+      } else {
+        []
+      },
+      None => [],
+    }
+  } else {
+    []
+  },
+  None => [],
+}
+
+fn on_defect(
+  _info: Text,
+  _cmd: Option(Spliit.Machine.Cmd),
+  need: Option(Spliit.Machine.Need),
+) -> Spliit.Machine.ServerMsg
+= match need {
+  Some(Spliit.Machine.Need.Page { id, .. }) => Spliit.Machine.ServerMsg.LoadFailed(id),
+  Some(Spliit.Machine.Need.Part { .. }) => Spliit.Machine.ServerMsg.PartFailed,
+  Some(Spliit.Machine.Need.Cards { .. }) | Some(Spliit.Machine.Need.Entries { .. }) => Spliit.Machine.ServerMsg.AsideFailed,
+  None => Spliit.Machine.ServerMsg.SendFailed,
+}
+
+pub export app Site {
+  machine: Spliit.Machine.Site,
+  view: Spliit.View.app,
+  needs: Spliit.Machine.needs,
+  load: load,
+  perform: perform,
+  subscriptions: sources,
+  on_defect: on_defect,
+  route: Std.Ui.Route.app_route(codec: Std.Ui.Router.RouteCodec { parse: fn(url) => Spliit.Routes.parse(url: url), print: fn(route: Spliit.Routes.Route) => Spliit.Routes.print(route: route) }, current: fn(state: Spliit.Machine.State) => state.route, go: fn(route) => Spliit.Machine.UiMsg.Go(route), title: fn(state: Spliit.Machine.State) => Spliit.Machine.title_of(state)),
+}

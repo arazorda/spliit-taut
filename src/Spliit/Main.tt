@@ -1,0 +1,49 @@
+module Spliit.Main
+realm server
+
+import Core.Int
+import Core.Option
+import Core.Text
+import Spliit.Server
+import Std.Config
+import Std.HttpServer
+import TautPg.Driver
+
+-- DATABASE_URL, PORT and ORIGIN in the environment.
+@derive(ConfigSchema)
+pub struct Env {
+  database_url: Secret(Text),
+  port: Core.Option.Option(Int),
+  origin: Core.Option.Option(Text),
+  database_connections: Core.Option.Option(Int),
+}
+
+fn options(
+  port: Int,
+  origin: Text,
+) -> Std.HttpServer.ServeOptions
+  requires 0 <= port && port <= 65535
+= Std.HttpServer.ServeOptions { ..Std.HttpServer.default_serve_options(allowed_origin: origin), port: port, static_dir: Some("client"), install_signal_handlers: true }
+
+-- `bun dist/start.mjs` runs this.
+pub export fn main() -> Outcome(Std.HttpServer.RunningServer, Text)
+  uses { Host, Async, Write }
+= match with_layer(Std.Config.LiveConfig, fn() => Std.Config.load(schema: Env.config_schema)) {
+  Ok(env) => {
+    let port = Option.with_default(env.port, default: 3000)
+    let origin = Option.with_default(env.origin, default: "http://localhost:" ++ Int.to_text(port))
+    if port < 0 || port > 65535 {
+      Fail("PORT is out of range")
+    } else {
+      match TautPg.Driver.register_pool_from_url(key: Spliit.Server.pool, url: env.database_url, max_conns: Option.with_default(env.database_connections, default: 10)).await {
+        Ok(_open) => if Spliit.Server.prepare().await {
+          Std.HttpServer.serve_modules(base_dir: "", route_modules: ["Spliit.Server"], opts: options(port: port, origin: origin)).await
+        } else {
+          Fail("The tables could not be made in the database of DATABASE_URL")
+        },
+        Fail(_why) => Fail("The database of DATABASE_URL could not be reached"),
+      }
+    }
+  },
+  Fail(Std.Config.ConfigError.ValidationFailed(_) | Std.Config.ConfigError.InvalidSchema | Std.Config.ConfigError.InvalidSource) => Fail("DATABASE_URL must be set, and PORT must be a number"),
+}

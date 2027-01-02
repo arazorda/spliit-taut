@@ -1,0 +1,181 @@
+-- A day as the number of days since 1970-01-01.
+module Spliit.Day
+realm shared
+
+import Core.Array
+import Core.Int
+import Core.Option
+import Core.Outcome
+import Core.Text
+import Core.Time
+import TautIntl.Show
+
+pub domain Day = Int in -700_000..=2_900_000
+
+struct Parts {
+  year: Int,
+  month: Int,
+  day: Int,
+}
+
+fn parts(
+  _ at: Day,
+) -> Parts
+= {
+  let utc = Core.Time.to_utc_parts(inst: Core.Time.instant_from_ms(epoch_ms: Day.to_int(at) * 86_400_000))
+  Parts { year: utc.year, month: utc.month, day: utc.day }
+}
+
+pub fn of_ms(
+  _ ms: Int,
+) -> Day
+= Day.from_int(Int.clamp(Int.div_euclid(lhs: ms, rhs: 86_400_000), low: -700_000, high: 2_900_000))
+
+-- "2026-07-25"
+pub fn iso(
+  _ at: Day,
+) -> Text
+= {
+  let p = parts(at)
+  Text.pad_start_scalars(Int.to_text(p.year), 4, "0") ++ "-" ++ Text.pad_start_scalars(Int.to_text(p.month), 2, "0") ++ "-" ++ Text.pad_start_scalars(Int.to_text(p.day), 2, "0")
+}
+
+pub fn parse(
+  _ raw: Text,
+) -> Option(Day)
+= match Outcome.attempt(fn() => Core.Time.parse_iso_date(raw: raw)?) {
+  Ok(d) => {
+    let n = Core.Time.days_from_civil(year: d.year, month: d.month, day: d.day)
+    if n >= -700_000 && n <= 2_900_000 {
+      Some(Day.from_int(n))
+    } else {
+      None
+    }
+  },
+  Fail(_why) => None,
+}
+
+pub fn show(
+  _ at: Day,
+  locale: Text,
+) -> Text
+= TautIntl.Show.day(locale: locale, style: TautIntl.Show.DayStyle.Medium, iso: iso(at))
+
+-- The day of the month, from 1.
+pub fn number(
+  _ at: Day,
+) -> Int
+= parts(at).day
+
+fn near(
+  _ n: Int,
+) -> Day
+= Day.from_int(Int.clamp(n, low: -700_000, high: 2_900_000))
+
+pub fn plus(
+  _ at: Day,
+  days: Int,
+) -> Day
+= near(Day.to_int(at) + Int.clamp(days, low: -100_000, high: 100_000))
+
+fn first_of(
+  _ months: Int,
+) -> Int
+= {
+  let year = Int.div_euclid(lhs: months, rhs: 12)
+  Core.Time.days_from_civil(year: year, month: months - year * 12 + 1, day: 1)
+}
+
+-- The same day some months later. A month without the day `anchor` has its last day instead.
+pub fn plus_months(
+  _ at: Day,
+  months: Int,
+  anchor: Int,
+) -> Day
+= {
+  let p = parts(at)
+  let month = p.year * 12 + p.month - 1 + months
+  let first = first_of(month)
+  near(first + Int.clamp(anchor, low: 1, high: first_of(month + 1) - first) - 1)
+}
+
+pub type Period =
+  | Upcoming
+  | ThisWeek
+  | EarlierThisMonth
+  | LastMonth
+  | EarlierThisYear
+  | LastYear
+  | Older
+
+fn week(
+  _ at: Day,
+  starts_on: Int,
+) -> Int
+= Int.div_euclid(lhs: Day.to_int(at) + 4 - starts_on, rhs: 7)
+
+-- `starts_on` is the first day of the week: 0 is Sunday.
+pub fn period(
+  _ at: Day,
+  today: Day,
+  starts_on: Int,
+) -> Period
+= {
+  let then = parts(at)
+  let now = parts(today)
+  let months = now.year * 12 + now.month - then.year * 12 - then.month
+  if Day.to_int(at) > Day.to_int(today) {
+    Period.Upcoming
+  } else if week(at, starts_on: starts_on) == week(today, starts_on: starts_on) {
+    Period.ThisWeek
+  } else if months == 0 {
+    Period.EarlierThisMonth
+  } else if months == 1 {
+    Period.LastMonth
+  } else if then.year == now.year {
+    Period.EarlierThisYear
+  } else if then.year == now.year - 1 {
+    Period.LastYear
+  } else {
+    Period.Older
+  }
+}
+
+-- The day of a moment in the time zone of the visitor.
+pub fn show_moment(
+  _ at: Int,
+  zone: Text,
+  locale: Text,
+) -> Text
+= TautIntl.Show.day(locale: locale, style: TautIntl.Show.DayStyle.Medium, iso: TautIntl.Show.day_at(zone: zone, at: at))
+
+pub fn is_same_week(
+  _ at: Day,
+  other: Day,
+  starts_on: Int,
+) -> Bool
+= week(at, starts_on: starts_on) == week(other, starts_on: starts_on)
+
+fn told(
+  _ raw: Text,
+) -> Option(Period)
+= match (parse(raw), parse("2026-07-22")) {
+  (Some(at), Some(today)) => Some(period(at, today: today, starts_on: 0)),
+  (None, None) | (None, Some(_)) | (Some(_), None) => None,
+}
+
+test "periods" = Array.map(["2026-07-23", "2026-07-19", "2026-07-18", "2026-06-30", "2026-01-01", "2025-12-31", "2024-05-01", "soon"], fn(raw) => told(raw)) == [Some(Period.Upcoming), Some(Period.ThisWeek), Some(Period.EarlierThisMonth), Some(Period.LastMonth), Some(Period.EarlierThisYear), Some(Period.LastYear), Some(Period.Older), None]
+
+test "a day survives its text" = Option.map(parse("2024-02-29"), f: fn(d) => iso(d)) == Some("2024-02-29")
+
+fn later(
+  _ raw: Text,
+  months: Int,
+  anchor: Int,
+) -> Text
+= match parse(raw) {
+  Some(at) => iso(plus_months(at, months: months, anchor: anchor)),
+  None => "",
+}
+
+test "months later" = later("2024-01-31", months: 1, anchor: 31) == "2024-02-29" && later("2024-02-29", months: 1, anchor: 31) == "2024-03-31" && later("2024-02-29", months: 12, anchor: 29) == "2025-02-28" && later("2025-12-15", months: 1, anchor: 15) == "2026-01-15"

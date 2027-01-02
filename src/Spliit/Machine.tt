@@ -1,0 +1,1182 @@
+module Spliit.Machine
+realm shared
+
+import Core.Array
+import Core.Int
+import Core.Option
+import Core.Text
+import Spliit.Day
+import Spliit.Draft
+import Spliit.Group
+import Spliit.Money
+import Spliit.Picker
+import Spliit.Routes
+import Spliit.Split
+import Spliit.Words
+import TautIntl.Show
+
+-- What the server puts into the page for the app to start from.
+pub struct Start {
+  route: Spliit.Routes.Route,
+  today: Spliit.Day.Day,
+  page: Option(Spliit.Group.Page),
+  log: Option(Spliit.Group.Log),
+  is_broken: Bool,
+}
+
+pub struct Entry {
+  key: Int,
+  -- "" for a participant that is not saved yet.
+  id: Text,
+  name: Text,
+}
+
+-- The form for a group. `group` is the id of the one that it changes, or "" for a new one.
+pub struct GroupDraft {
+  group: Text,
+  name: Text,
+  currency_code: Text,
+  symbol: Text,
+  information: Text,
+  participants: Array(Entry),
+  next_key: Int,
+  -- The name of the participant who uses this browser, or "".
+  active: Text,
+  is_checked: Bool,
+}
+
+-- `Loading` until the page of the group is there.
+pub type Content =
+  | Loading
+  | Shown(Spliit.Group.Page)
+  | NotFound
+  | Broken
+
+-- What the page asks the server for. The round makes a second question for the same thing a new one.
+pub type Need =
+  | Page { id: Text, expense: Text, round: Int }
+  | Part { id: Text, filter: Text, offset: Int, round: Int }
+  | Cards { seen: Array(Spliit.Group.Seen), round: Int }
+  | Entries { id: Text, offset: Int, round: Int }
+
+-- What a search found on the server.
+pub struct Found {
+  filter: Text,
+  part: Spliit.Group.Part,
+}
+
+pub type Dialog =
+  | DeleteExpense
+  | WhoAreYou
+
+pub struct Recent {
+  id: Text,
+  name: Text,
+}
+
+-- What this browser remembers about groups. `users` says who its user is in them.
+pub struct Shelf {
+  recent: Array(Recent),
+  starred: Array(Text),
+  archived: Array(Text),
+  users: Array(Spliit.Group.Seen),
+}
+
+pub struct State {
+  route: Spliit.Routes.Route,
+  today: Spliit.Day.Day,
+  content: Content,
+  -- Set while the page on the screen may be old.
+  wanted: Option(Need),
+  -- The next part of the list, or what a search looks for.
+  part: Option(Need),
+  search: Text,
+  found: Option(Found),
+  dialog: Option(Dialog),
+  -- The answer in the dialog that asks who uses this browser.
+  who: Text,
+  -- The open menu, or "".
+  menu: Text,
+  -- For the list of groups and the activity.
+  aside: Option(Need),
+  shelf: Option(Shelf),
+  cards: Option(Array(Spliit.Group.Card)),
+  url: Text,
+  is_url_wrong: Bool,
+  log: Option(Spliit.Group.Log),
+  -- The time zone of the browser, or "" until it is known.
+  zone: Text,
+  round: Int,
+  -- The participant who uses this browser: an id, "None", or "" when nobody has said.
+  active: Text,
+  next_id: Text,
+  group_draft: GroupDraft,
+  draft: Option(Spliit.Draft.Draft),
+  open: Option(Spliit.Picker.Open),
+  is_busy: Bool,
+  has_failed: Bool,
+}
+
+pub type UiMsg =
+  | Go(Spliit.Routes.Route)
+  | GroupNamed(Text)
+  | SymbolTyped(Text)
+  | InformationTyped(Text)
+  | ParticipantNamed { key: Int, name: Text }
+  | ParticipantAdded
+  | ParticipantRemoved(Int)
+  | GroupSent
+  | Opened(Spliit.Picker.Which)
+  | Closed
+  | Searched(Text)
+  | Pressed { which: Spliit.Picker.Which, key: Text }
+  | Picked { which: Spliit.Picker.Which, value: Text }
+  | TitleTyped(Text)
+  | DayTyped(Text)
+  | AmountTyped(Text)
+  | NotesTyped(Text)
+  | ReimbursementTicked
+  | DefaultTicked
+  | AdvancedToggled
+  | EverybodyToggled
+  | RowTicked(Text)
+  | ShareTyped { participant: Text, raw: Text }
+  | ExpenseSent
+  | ListSearched(Text)
+  | DeleteAsked
+  | DialogClosed
+  | DeleteConfirmed
+  | WhoPicked(Text)
+  | WhoSent
+  | MenuOpened(Text)
+  | Starred(Text)
+  | Archived(Text)
+  | Forgotten(Text)
+  | UrlTyped(Text)
+  | UrlSent
+  | CardsRetried
+  | Retried
+
+pub type ServerMsg =
+  | Loaded { id: Text, page: Option(Spliit.Group.Page) }
+  | LoadFailed(Text)
+  | PartLoaded { id: Text, filter: Text, offset: Int, part: Spliit.Group.Part }
+  | PartFailed
+  | CaughtUp(Spliit.Group.Page)
+  | EndSeen(Bool)
+  | SearchDue(Text)
+  | ActiveRead { group: Text, active: Text }
+  | IdMade(Text)
+  | GroupMade(Spliit.Group.Page)
+  | ExpenseMade(Spliit.Group.Page)
+  | SendFailed
+  | GroupSaved { page: Spliit.Group.Page, active: Text }
+  | ShelfRead(Shelf)
+  | CardsLoaded { seen: Array(Spliit.Group.Seen), cards: Array(Spliit.Group.Card) }
+  | AsideFailed
+  | LogLoaded { id: Text, offset: Int, log: Spliit.Group.Log }
+  | ClockRead { zone: Text, today: Text }
+  | UrlFound(Option(Recent))
+  | Nothing
+
+pub type Cmd =
+  | MakeId
+  | ReadActive(Spliit.Group.Group)
+  | MakeGroup { input: Spliit.Group.GroupInput, active: Text }
+  | MakeExpense { group: Text, by: Text, input: Spliit.Group.ExpenseInput }
+  | ChangeExpense { group: Text, by: Text, input: Spliit.Group.ExpenseInput }
+  | RemoveExpense { group: Text, by: Text, expense: Text }
+  | CatchUp(Text)
+  | SaveGroup { group: Text, by: Text, input: Spliit.Group.GroupInput, active: Text }
+  | SetActive { group: Text, active: Text }
+  | ReadShelf
+  | WriteShelf(Shelf)
+  | ReadClock
+  | FindGroup(Text)
+
+pub let t: Spliit.Words.Words = Spliit.Words.english
+
+pub let locale: Text = "en-US"
+
+fn new_group() -> GroupDraft
+= GroupDraft { group: "", name: "", currency_code: "USD", symbol: "$", information: "", participants: [Entry { key: 0, id: "", name: t.group_form.participants.john }, Entry { key: 1, id: "", name: t.group_form.participants.jane }, Entry { key: 2, id: "", name: t.group_form.participants.jack }], next_key: 3, active: "", is_checked: false }
+
+pub fn page_of(
+  _ state: State,
+) -> Option(Spliit.Group.Page)
+= match state.content {
+  Content.Shown(page) => Some(page),
+  Content.Loading | Content.NotFound | Content.Broken => None,
+}
+
+pub fn currency_of(
+  _ group: Spliit.Group.Group,
+) -> Spliit.Money.Currency
+= Spliit.Group.currency(code: group.currency_code, symbol: group.symbol)
+
+fn one_need(
+  _ need: Option(Need),
+) -> Array(Need)
+= match need {
+  Some(one) => [one],
+  None => [],
+}
+
+fn expenses_in(
+  _ expense: Option(Spliit.Group.Expense),
+) -> Array(Spliit.Group.Expense)
+= match expense {
+  Some(one) => [one],
+  None => [],
+}
+
+-- The expense that the address names.
+pub fn named_expense(
+  _ state: State,
+) -> Option(Spliit.Group.Expense)
+= match page_of(state) {
+  None => None,
+  Some(page) => {
+    let id = Spliit.Routes.expense_id(state.route)
+    let seen = match state.found {
+      Some(found) => found.part.expenses,
+      None => [],
+    }
+    Array.find(Array.concat(Array.concat(page.expenses, ys: expenses_in(page.named)), ys: seen), fn(e) => e.id == id)
+  },
+}
+
+-- The form for the settings of a group.
+fn draft_of(
+  _ group: Spliit.Group.Group,
+  active: Text,
+) -> GroupDraft
+= {
+  let none: Array(Entry) = []
+  GroupDraft { group: group.id, name: group.name, currency_code: group.currency_code, symbol: group.symbol, information: group.information, participants: Array.fold(group.participants, init: none, step: fn(acc, p) => Array.push(acc, value: Entry { key: Array.len(acc), id: p.id, name: p.name })), next_key: Array.len(group.participants), active: Spliit.Group.name_of(active, participants: group.participants), is_checked: false }
+}
+
+-- True when the participant is in an expense, so they must stay in the group.
+pub fn is_needed(
+  _ state: State,
+  participant: Text,
+) -> Bool
+= match page_of(state) {
+  Some(page) => Array.any(page.balances, fn(b) => b.participant == participant),
+  None => false,
+}
+
+-- The form of a page for one expense, when the page opens or its group arrives. Typed text stays.
+fn with_draft(
+  state: State,
+) -> State
+= if Spliit.Routes.is_settings(state.route) && !Text.is_empty(state.group_draft.group) {
+  state
+} else if Spliit.Routes.is_settings(state.route) {
+  match page_of(state) {
+    Some(page) => State { ..state, group_draft: draft_of(page.group, active: state.active) },
+    None => state,
+  }
+} else if state.draft != None {
+  state
+} else {
+  match page_of(state) {
+    None => state,
+    Some(page) => State {
+      ..state,
+      draft: match state.route {
+        Spliit.Routes.Route.CreateExpense { prefill, .. } => Some(Spliit.Draft.start(group: page.group, prefill: prefill, today: state.today, paid_by: actor(state), reimbursement: t.expense_form.reimbursement)),
+        Spliit.Routes.Route.EditExpense { .. } => Option.map(named_expense(state), f: fn(e) => Spliit.Draft.of_expense(e, group: page.group)),
+        Spliit.Routes.Route.Home | Spliit.Routes.Route.Groups | Spliit.Routes.Route.CreateGroup | Spliit.Routes.Route.Group { .. } | Spliit.Routes.Route.Missing(_) => None,
+      },
+    },
+  }
+}
+
+pub fn init(
+  start: Start,
+) -> (State, Array(Cmd))
+= {
+  let state = State {
+    route: start.route,
+    today: start.today,
+    content: match start.page {
+      Some(page) => Content.Shown(page),
+      None => if start.is_broken {
+        Content.Broken
+      } else {
+        Content.NotFound
+      },
+    },
+    wanted: None,
+    part: None,
+    search: "",
+    found: None,
+    dialog: None,
+    who: "None",
+    menu: "",
+    aside: None,
+    shelf: None,
+    cards: None,
+    url: "",
+    is_url_wrong: false,
+    log: start.log,
+    zone: "",
+    round: 0,
+    active: "",
+    next_id: "",
+    group_draft: new_group(),
+    draft: None,
+    open: None,
+    is_busy: false,
+    has_failed: false,
+  }
+  (
+    with_draft(state: state),
+    match start.page {
+      Some(page) => [Cmd.MakeId, Cmd.ReadClock, Cmd.ReadActive(page.group)],
+      None => Array.concat([Cmd.MakeId, Cmd.ReadClock], ys: reads_for(start.route)),
+    },
+  )
+}
+
+-- What a page needs from the browser when it opens.
+fn reads_for(
+  _ route: Spliit.Routes.Route,
+) -> Array(Cmd)
+= if route == Spliit.Routes.Route.Groups {
+  [Cmd.ReadShelf]
+} else {
+  []
+}
+
+pub fn needs(
+  state: State,
+) -> Array(Need)
+= Array.concat(Array.concat(one_need(state.wanted), ys: one_need(state.part)), ys: one_need(state.aside))
+
+-- All expenses are here, so a search needs no server. Letters beyond ASCII are left to the database, which knows their case.
+fn is_local(
+  state: State,
+  page: Spliit.Group.Page,
+) -> Bool
+= !page.has_more && Text.utf8_byte_len(state.search) == Text.scalar_count(state.search)
+
+fn has_words(
+  _ text: Text,
+  words: Text,
+) -> Bool
+= Text.contains(Text.to_lower_ascii(text), words)
+
+-- The expenses that the list shows.
+pub fn listed(
+  _ state: State,
+  page: Spliit.Group.Page,
+) -> Spliit.Group.Part
+= if Text.is_empty(state.search) {
+  Spliit.Group.Part { expenses: page.expenses, has_more: page.has_more }
+} else if is_local(state: state, page: page) {
+  let words = Text.to_lower_ascii(state.search)
+  Spliit.Group.Part { expenses: Array.filter(page.expenses, fn(e) => has_words(e.title, words: words) || has_words(e.notes, words: words)), has_more: false }
+} else {
+  match state.found {
+    Some(found) => found.part,
+    None => Spliit.Group.Part { expenses: page.expenses, has_more: page.has_more },
+  }
+}
+
+-- The typed search, as soon as the typing stops, when only the server can answer it.
+pub fn unsent(
+  _ state: State,
+) -> Option(Text)
+= match page_of(state) {
+  None => None,
+  Some(page) => {
+    let is_found = match state.found {
+      Some(found) => found.filter == state.search,
+      None => false,
+    }
+    if Text.is_empty(state.search) || is_local(state: state, page: page) || state.part != None || is_found {
+      None
+    } else {
+      Some(state.search)
+    }
+  },
+}
+
+fn ask_part(
+  state: State,
+  filter: Text,
+  offset: Int,
+) -> State
+= match page_of(state) {
+  None => state,
+  Some(page) => State { ..state, part: Some(Need.Part { id: page.group.id, filter: filter, offset: offset, round: state.round + 1 }), round: state.round + 1 },
+}
+
+fn with_part(
+  state: State,
+  filter: Text,
+  offset: Int,
+  part: Spliit.Group.Part,
+) -> State
+= {
+  let next = State { ..state, part: None }
+  match page_of(state) {
+    None => next,
+    Some(page) => if Text.is_empty(filter) {
+      if offset == Array.len(page.expenses) {
+        State { ..next, content: Content.Shown(Spliit.Group.Page { ..page, expenses: Array.concat(page.expenses, ys: part.expenses), has_more: part.has_more }) }
+      } else {
+        next
+      }
+    } else if filter != state.search {
+      next
+    } else {
+      match state.found {
+        Some(found) => if found.filter == filter && offset == Array.len(found.part.expenses) && offset > 0 {
+          State { ..next, found: Some(Found { filter: filter, part: Spliit.Group.Part { expenses: Array.concat(found.part.expenses, ys: part.expenses), has_more: part.has_more } }) }
+        } else {
+          State { ..next, found: Some(Found { filter: filter, part: part }) }
+        },
+        None => State { ..next, found: Some(Found { filter: filter, part: part }) },
+      }
+    },
+  }
+}
+
+-- A page that arrives while more than its first part is on the screen: what was scrolled to stays, unless the start changed.
+fn kept(
+  _ state: State,
+  page: Spliit.Group.Page,
+) -> Spliit.Group.Page
+= match page_of(state) {
+  None => page,
+  Some(old) => {
+    let count = Array.len(page.expenses)
+    if old.group.id == page.group.id && page.has_more && Array.len(old.expenses) > count && Array.take(old.expenses, count) == page.expenses {
+      Spliit.Group.Page { ..page, expenses: old.expenses, has_more: old.has_more }
+    } else {
+      page
+    }
+  },
+}
+
+-- Shows what is there at once, and asks the server whether it is still so.
+fn go(
+  state: State,
+  route: Spliit.Routes.Route,
+) -> State
+= {
+  let round = state.round + 1
+  let next = State { ..state, route: route, round: round, open: None, dialog: None, menu: "", part: None, aside: None, search: "", found: None, is_busy: false, has_failed: false }
+  match Spliit.Routes.group_id(route) {
+    None => State {
+      ..next,
+      wanted: None,
+      draft: None,
+      group_draft: if route == Spliit.Routes.Route.CreateGroup && state.route != route {
+        new_group()
+      } else {
+        state.group_draft
+      },
+    },
+    Some(id) => {
+      let is_same = match page_of(state) {
+        Some(page) => page.group.id == id,
+        None => false,
+      }
+      with_draft(
+        state: State {
+          ..next,
+          found: state.found,
+          group_draft: if state.route == route {
+            state.group_draft
+          } else {
+            new_group()
+          },
+          log: if is_same {
+            state.log
+          } else {
+            None
+          },
+          aside: if Spliit.Routes.is_activity(route) {
+            Some(Need.Entries { id: id, offset: 0, round: round })
+          } else {
+            None
+          },
+          wanted: Some(Need.Page { id: id, expense: Spliit.Routes.expense_id(route), round: round }),
+          draft: if state.route == route {
+            state.draft
+          } else {
+            None
+          },
+          content: if is_same {
+            state.content
+          } else {
+            Content.Loading
+          },
+          active: if is_same {
+            state.active
+          } else {
+            ""
+          },
+        },
+      )
+    },
+  }
+}
+
+fn edit_group(
+  state: State,
+  draft: GroupDraft,
+) -> (State, Array(Cmd))
+= (State { ..state, group_draft: draft }, [])
+
+fn edit(
+  state: State,
+  change: fn(Spliit.Draft.Draft) -> Spliit.Draft.Draft,
+) -> (State, Array(Cmd))
+= (State { ..state, draft: Option.map(state.draft, f: fn(d) => change(d)) }, [])
+
+pub fn digits_of(
+  _ state: State,
+) -> TautIntl.Show.Digits
+= match page_of(state) {
+  Some(page) => currency_of(page.group).digits,
+  None => 2,
+}
+
+pub fn group_input(
+  _ draft: GroupDraft,
+) -> Spliit.Group.GroupInput
+= Spliit.Group.GroupInput { name: draft.name, information: draft.information, symbol: draft.symbol, currency_code: draft.currency_code, participants: Array.map(draft.participants, fn(p) => Spliit.Group.Participant { id: p.id, name: p.name }) }
+
+-- The choices of a list, before the search.
+pub fn choices(
+  _ state: State,
+  which: Spliit.Picker.Which,
+) -> Array(Spliit.Picker.Choice)
+= match which {
+  Spliit.Picker.Which.GroupCurrency => Spliit.Picker.currencies(t: t, custom: t.group_form.currency_code_field.custom_option),
+  Spliit.Picker.Which.ExpenseCurrency => Array.drop(Spliit.Picker.currencies(t: t, custom: ""), 1),
+  Spliit.Picker.Which.Category => Spliit.Picker.categories(t: t),
+  Spliit.Picker.Which.Repeat => Spliit.Picker.repeats(t: t),
+  Spliit.Picker.Which.Mode => Spliit.Picker.modes(t: t),
+  Spliit.Picker.Which.ActiveUser => Array.concat([Spliit.Picker.Choice { value: "", label: t.group_form.settings.active_user_field.none, heading: "" }], ys: Array.map(Array.filter(state.group_draft.participants, fn(p) => !Text.is_empty(p.name)), fn(p) => Spliit.Picker.Choice { value: p.name, label: p.name, heading: "" })),
+  Spliit.Picker.Which.PaidBy => match page_of(state) {
+    Some(page) => Spliit.Picker.people(page.group.participants),
+    None => [],
+  },
+}
+
+pub fn mode_name(
+  _ mode: Spliit.Split.SplitMode,
+) -> Text
+= match mode {
+  Spliit.Split.SplitMode.Evenly => "EVENLY",
+  Spliit.Split.SplitMode.ByShares => "BY_SHARES",
+  Spliit.Split.SplitMode.ByPercentage => "BY_PERCENTAGE",
+  Spliit.Split.SplitMode.ByAmount => "BY_AMOUNT",
+}
+
+fn mode_of(
+  _ value: Text,
+) -> Spliit.Split.SplitMode
+= match value {
+  "BY_SHARES" => Spliit.Split.SplitMode.ByShares,
+  "BY_PERCENTAGE" => Spliit.Split.SplitMode.ByPercentage,
+  "BY_AMOUNT" => Spliit.Split.SplitMode.ByAmount,
+  _ => Spliit.Split.SplitMode.Evenly,
+}
+
+-- What a list has chosen now.
+pub fn value_of(
+  _ state: State,
+  which: Spliit.Picker.Which,
+) -> Text
+= match which {
+  Spliit.Picker.Which.GroupCurrency => state.group_draft.currency_code,
+  Spliit.Picker.Which.ActiveUser => state.group_draft.active,
+  Spliit.Picker.Which.ExpenseCurrency => match page_of(state) {
+    Some(page) => page.group.currency_code,
+    None => "",
+  },
+  Spliit.Picker.Which.Category => of_draft(state: state, read: fn(d) => Int.to_text(d.category)),
+  Spliit.Picker.Which.PaidBy => of_draft(state: state, read: fn(d) => d.paid_by),
+  Spliit.Picker.Which.Repeat => of_draft(state: state, read: fn(d) => Spliit.Group.repeat_name(d.repeat)),
+  Spliit.Picker.Which.Mode => of_draft(state: state, read: fn(d) => mode_name(d.mode)),
+}
+
+fn of_draft(
+  state: State,
+  read: fn(Spliit.Draft.Draft) -> Text,
+) -> Text
+= match state.draft {
+  Some(draft) => read(draft),
+  None => "",
+}
+
+fn pick(
+  state: State,
+  which: Spliit.Picker.Which,
+  value: Text,
+) -> (State, Array(Cmd))
+= {
+  let closed = State { ..state, open: None }
+  let digits = digits_of(state)
+  match which {
+    Spliit.Picker.Which.GroupCurrency => edit_group(
+      state: closed,
+      draft: GroupDraft {
+        ..state.group_draft,
+        currency_code: value,
+        symbol: if Text.is_empty(value) {
+          state.group_draft.symbol
+        } else {
+          Spliit.Group.currency(code: value, symbol: "").symbol
+        },
+      },
+    ),
+    Spliit.Picker.Which.ActiveUser => edit_group(state: closed, draft: GroupDraft { ..state.group_draft, active: value }),
+    Spliit.Picker.Which.ExpenseCurrency => (closed, []),
+    Spliit.Picker.Which.Category => edit(state: closed, change: fn(d) => Spliit.Draft.Draft { ..d, category: Option.with_default(Int.parse(value), default: 0) }),
+    Spliit.Picker.Which.PaidBy => edit(state: closed, change: fn(d) => Spliit.Draft.Draft { ..d, paid_by: value }),
+    Spliit.Picker.Which.Repeat => edit(state: closed, change: fn(d) => Spliit.Draft.Draft { ..d, repeat: Spliit.Group.repeat_of(value) }),
+    Spliit.Picker.Which.Mode => edit(state: closed, change: fn(d) => Spliit.Draft.with_mode(d, mode: mode_of(value), digits: digits)),
+  }
+}
+
+fn open_list(
+  state: State,
+  which: Spliit.Picker.Which,
+) -> State
+= State {
+  ..state,
+  open: Some(
+    Spliit.Picker.Open {
+      which: which,
+      search: "",
+      highlighted: if Spliit.Picker.has_search(which) {
+        0
+      } else {
+        Spliit.Picker.place_of(choices(state, which: which), value: value_of(state, which: which))
+      },
+    },
+  ),
+}
+
+fn press(
+  state: State,
+  which: Spliit.Picker.Which,
+  key: Text,
+) -> (State, Array(Cmd))
+= match state.open {
+  None => if key == "ArrowDown" || key == "ArrowUp" {
+    (open_list(state: state, which: which), [])
+  } else {
+    (state, [])
+  },
+  Some(open) => {
+    let matches = Spliit.Picker.matching(choices(state, which: open.which), search: open.search)
+    if key == "Escape" || key == "Tab" {
+      (State { ..state, open: None }, [])
+    } else if key == "Enter" || key == " " && !Spliit.Picker.has_search(open.which) {
+      match Array.first(Array.drop(matches, open.highlighted)) {
+        Some(choice) => pick(state: state, which: open.which, value: choice.value),
+        None => (state, []),
+      }
+    } else {
+      (State { ..state, open: Some(Spliit.Picker.Open { ..open, highlighted: Spliit.Picker.moved(open.highlighted, key: key, count: Array.len(matches)) }) }, [])
+    }
+  },
+}
+
+fn send_group(
+  state: State,
+) -> (State, Array(Cmd))
+= {
+  let draft = state.group_draft
+  let checked = State { ..state, group_draft: GroupDraft { ..draft, is_checked: true } }
+  if state.is_busy || Array.len(draft.participants) == 0 || Array.len(Spliit.Group.faults(group_input(draft))) > 0 {
+    (checked, [])
+  } else {
+    (
+      State { ..checked, is_busy: true, has_failed: false },
+      [
+        if Text.is_empty(draft.group) {
+          Cmd.MakeGroup { input: group_input(draft), active: draft.active }
+        } else {
+          Cmd.SaveGroup { group: draft.group, by: actor(state), input: group_input(draft), active: draft.active }
+        },
+      ],
+    )
+  }
+}
+
+fn send_expense(
+  state: State,
+) -> (State, Array(Cmd))
+= match (state.draft, page_of(state)) {
+  (Some(draft), Some(page)) => {
+    let checked = State { ..state, draft: Some(Spliit.Draft.Draft { ..draft, is_checked: true }) }
+    let edited = Spliit.Routes.expense_id(state.route)
+    match Spliit.Draft.read(draft, id: draft_id(state), digits: digits_of(state)) {
+      Some(input) => if state.is_busy {
+        (state, [])
+      } else if Text.is_empty(edited) {
+        (State { ..checked, is_busy: true, has_failed: false }, [Cmd.MakeExpense { group: page.group.id, by: actor(state), input: input }])
+      } else {
+        (State { ..checked, is_busy: true, has_failed: false }, [Cmd.ChangeExpense { group: page.group.id, by: actor(state), input: input }])
+      },
+      None => (checked, []),
+    }
+  },
+  (None, None) | (None, Some(_page)) | (Some(_draft), None) => (state, []),
+}
+
+-- The id that the expense has or will have. It decides who takes a cent that is left over.
+pub fn draft_id(
+  _ state: State,
+) -> Text
+= {
+  let edited = Spliit.Routes.expense_id(state.route)
+  if Text.is_empty(edited) {
+    state.next_id
+  } else {
+    edited
+  }
+}
+
+fn actor(
+  _ state: State,
+) -> Text
+= if state.active == "None" {
+  ""
+} else {
+  state.active
+}
+
+pub fn on_ui(
+  state: State,
+  msg: UiMsg,
+) -> (State, Array(Cmd))
+= {
+  let group = state.group_draft
+  let digits = digits_of(state)
+  match msg {
+    UiMsg.Go(route) => (go(state: state, route: route), reads_for(route)),
+    UiMsg.GroupNamed(name) => edit_group(state: state, draft: GroupDraft { ..group, name: name }),
+    UiMsg.SymbolTyped(symbol) => edit_group(state: state, draft: GroupDraft { ..group, symbol: symbol }),
+    UiMsg.InformationTyped(information) => edit_group(state: state, draft: GroupDraft { ..group, information: information }),
+    UiMsg.ParticipantNamed { key, name } => edit_group(
+      state: state,
+      draft: GroupDraft {
+        ..group,
+        participants: Array.map(
+          group.participants,
+          fn(p) => if p.key == key {
+            Entry { ..p, name: name }
+          } else {
+            p
+          },
+        ),
+      },
+    ),
+    UiMsg.ParticipantAdded => edit_group(state: state, draft: GroupDraft { ..group, participants: Array.push(group.participants, value: Entry { key: group.next_key, id: "", name: "" }), next_key: group.next_key + 1 }),
+    UiMsg.ParticipantRemoved(key) => edit_group(state: state, draft: GroupDraft { ..group, participants: Array.filter(group.participants, fn(p) => p.key != key) }),
+    UiMsg.GroupSent => send_group(state: state),
+    UiMsg.Opened(which) => (open_list(state: state, which: which), []),
+    UiMsg.Closed => (State { ..state, open: None, menu: "" }, []),
+    UiMsg.Searched(search) => (State { ..state, open: Option.map(state.open, f: fn(o) => Spliit.Picker.Open { ..o, search: search, highlighted: 0 }) }, []),
+    UiMsg.Pressed { which, key } => press(state: state, which: which, key: key),
+    UiMsg.Picked { which, value } => pick(state: state, which: which, value: value),
+    UiMsg.TitleTyped(title) => edit(state: state, change: fn(d) => Spliit.Draft.Draft { ..d, title: title }),
+    UiMsg.DayTyped(day) => edit(state: state, change: fn(d) => Spliit.Draft.Draft { ..d, day: day }),
+    UiMsg.AmountTyped(raw) => edit(state: state, change: fn(d) => Spliit.Draft.with_amount(d, raw: raw, digits: digits)),
+    UiMsg.NotesTyped(notes) => edit(state: state, change: fn(d) => Spliit.Draft.Draft { ..d, notes: notes }),
+    UiMsg.ReimbursementTicked => edit(state: state, change: fn(d) => Spliit.Draft.Draft { ..d, is_reimbursement: !d.is_reimbursement }),
+    UiMsg.DefaultTicked => edit(state: state, change: fn(d) => Spliit.Draft.Draft { ..d, is_default: !d.is_default }),
+    UiMsg.AdvancedToggled => edit(state: state, change: fn(d) => Spliit.Draft.Draft { ..d, is_advanced: !d.is_advanced }),
+    UiMsg.EverybodyToggled => edit(state: state, change: fn(d) => Spliit.Draft.with_all(d, is_on: Array.len(Spliit.Draft.chosen(d)) != Array.len(d.rows), digits: digits)),
+    UiMsg.RowTicked(participant) => edit(state: state, change: fn(d) => Spliit.Draft.with_row(d, participant: participant, is_on: !Array.any(Spliit.Draft.chosen(d), fn(r) => r.participant == participant), digits: digits)),
+    UiMsg.ShareTyped { participant, raw } => edit(state: state, change: fn(d) => Spliit.Draft.with_share(d, participant: participant, raw: raw, digits: digits)),
+    UiMsg.ExpenseSent => send_expense(state: state),
+    UiMsg.ListSearched(search) => (
+      State {
+        ..state,
+        search: search,
+        part: None,
+        found: if Text.is_empty(search) {
+          None
+        } else {
+          state.found
+        },
+      },
+      [],
+    ),
+    UiMsg.DeleteAsked => (State { ..state, dialog: Some(Dialog.DeleteExpense) }, []),
+    -- Who does not answer is asked no more.
+    UiMsg.DialogClosed => (
+      State { ..state, dialog: None },
+      if state.dialog == Some(Dialog.WhoAreYou) && Text.is_empty(state.active) {
+        set_active(state: state, active: "None")
+      } else {
+        []
+      },
+    ),
+    UiMsg.WhoPicked(who) => (State { ..state, who: who }, []),
+    UiMsg.WhoSent => (State { ..state, dialog: None }, set_active(state: state, active: state.who)),
+    UiMsg.MenuOpened(menu) => (State { ..state, menu: menu, is_url_wrong: false }, []),
+    UiMsg.Starred(id) => shelve(state: state, change: fn(shelf) => starred(shelf, id: id)),
+    UiMsg.Archived(id) => shelve(state: state, change: fn(shelf) => archived(shelf, id: id)),
+    UiMsg.Forgotten(id) => shelve(state: state, change: fn(shelf) => without(shelf, ids: [id])),
+    UiMsg.UrlTyped(url) => (State { ..state, url: url, is_url_wrong: false }, []),
+    UiMsg.UrlSent => if state.is_busy {
+      (state, [])
+    } else {
+      (State { ..state, is_busy: true }, [Cmd.FindGroup(state.url)])
+    },
+    UiMsg.CardsRetried => (with_cards(state: state), []),
+    UiMsg.DeleteConfirmed => match page_of(state) {
+      Some(page) => if state.is_busy {
+        (state, [])
+      } else {
+        (State { ..state, is_busy: true, has_failed: false }, [Cmd.RemoveExpense { group: page.group.id, by: actor(state), expense: Spliit.Routes.expense_id(state.route) }])
+      },
+      None => (state, []),
+    },
+    UiMsg.Retried => (go(state: state, route: state.route), []),
+  }
+}
+
+fn set_active(
+  state: State,
+  active: Text,
+) -> Array(Cmd)
+= match page_of(state) {
+  Some(page) => [Cmd.SetActive { group: page.group.id, active: active }],
+  None => [],
+}
+
+-- Recent groups ------------------------------------------------------------------------------------------------------
+fn toggled(
+  _ ids: Array(Text),
+  id: Text,
+) -> Array(Text)
+= if Array.contains(ids, id) {
+  Array.filter(ids, fn(x) => x != id)
+} else {
+  Array.push(ids, value: id)
+}
+
+-- A group is starred or archived, not both.
+fn starred(
+  _ shelf: Shelf,
+  id: Text,
+) -> Shelf
+= Shelf { ..shelf, starred: toggled(shelf.starred, id: id), archived: Array.filter(shelf.archived, fn(x) => x != id) }
+
+fn archived(
+  _ shelf: Shelf,
+  id: Text,
+) -> Shelf
+= Shelf { ..shelf, archived: toggled(shelf.archived, id: id), starred: Array.filter(shelf.starred, fn(x) => x != id) }
+
+fn without(
+  _ shelf: Shelf,
+  ids: Array(Text),
+) -> Shelf
+= Shelf { ..shelf, recent: Array.filter(shelf.recent, fn(x) => !Array.contains(ids, x.id)), starred: Array.filter(shelf.starred, fn(x) => !Array.contains(ids, x)), archived: Array.filter(shelf.archived, fn(x) => !Array.contains(ids, x)) }
+
+test "a group is starred or archived" = {
+  let shelf = Shelf { recent: [Recent { id: "a", name: "A" }, Recent { id: "b", name: "B" }], starred: [], archived: ["a"], users: [] }
+  let bright = starred(shelf, id: "a")
+  bright.starred == ["a"] && bright.archived == [] && archived(bright, id: "a").starred == [] && starred(bright, id: "a").starred == [] && without(bright, ids: ["a"]) == Shelf { recent: [Recent { id: "b", name: "B" }], starred: [], archived: [], users: [] }
+}
+
+fn shelve(
+  state: State,
+  change: fn(Shelf) -> Shelf,
+) -> (State, Array(Cmd))
+= match state.shelf {
+  Some(shelf) => {
+    let next = change(shelf)
+    (State { ..state, shelf: Some(next), menu: "" }, [Cmd.WriteShelf(next)])
+  },
+  None => (state, []),
+}
+
+-- Asks the server about the groups of the shelf.
+fn with_cards(
+  state: State,
+) -> State
+= match state.shelf {
+  Some(shelf) => if Array.len(shelf.recent) == 0 {
+    State { ..state, cards: Some([]), aside: None }
+  } else {
+    let seen = Array.map(Array.take(shelf.recent, Spliit.Group.most_cards), fn(r) => Option.with_default(Array.find(shelf.users, fn(u) => u.group == r.id), default: Spliit.Group.Seen { group: r.id, participant: "" }))
+    State { ..state, has_failed: false, aside: Some(Need.Cards { seen: seen, round: state.round + 1 }), round: state.round + 1 }
+  },
+  None => state,
+}
+
+-- Groups that were asked for and did not come back are gone.
+fn with_loaded_cards(
+  state: State,
+  seen: Array(Spliit.Group.Seen),
+  cards: Array(Spliit.Group.Card),
+) -> (State, Array(Cmd))
+= {
+  let next = State { ..state, aside: None, cards: Some(cards) }
+  let gone = Array.filter(Array.map(seen, fn(s) => s.group), fn(id) => !Array.any(cards, fn(c) => c.id == id))
+  if Array.len(gone) == 0 {
+    (next, [])
+  } else {
+    shelve(state: next, change: fn(shelf) => without(shelf, ids: gone))
+  }
+}
+
+fn with_log(
+  state: State,
+  offset: Int,
+  log: Spliit.Group.Log,
+) -> State
+= State {
+  ..state,
+  aside: None,
+  log: match state.log {
+    None => Some(log),
+    Some(old) => if offset == 0 {
+      if Array.len(old.entries) > Array.len(log.entries) && Array.take(old.entries, Array.len(log.entries)) == log.entries {
+        Some(old)
+      } else {
+        Some(log)
+      }
+    } else if offset == Array.len(old.entries) {
+      Some(Spliit.Group.Log { entries: Array.concat(old.entries, ys: log.entries), has_more: log.has_more })
+    } else {
+      Some(old)
+    },
+  },
+}
+
+-- The server does not know which day it is for the visitor.
+fn with_clock(
+  state: State,
+  zone: Text,
+  today: Spliit.Day.Day,
+) -> State
+= State {
+  ..state,
+  zone: zone,
+  today: today,
+  draft: Option.map(
+    state.draft,
+    f: fn(d) => if Text.is_empty(Spliit.Routes.expense_id(state.route)) && d.day == Spliit.Day.iso(state.today) {
+      Spliit.Draft.Draft { ..d, day: Spliit.Day.iso(today) }
+    } else {
+      d
+    },
+  ),
+}
+
+fn arrived(
+  state: State,
+  page: Spliit.Group.Page,
+) -> (State, Array(Cmd))
+= (
+  with_draft(state: State { ..state, content: Content.Shown(kept(state, page: page)), wanted: None }),
+  if page.is_due {
+    [Cmd.ReadActive(page.group), Cmd.CatchUp(page.group.id)]
+  } else {
+    [Cmd.ReadActive(page.group)]
+  },
+)
+
+-- After a form: shows the list with the page that came back, so there is no second question.
+fn made(
+  state: State,
+  page: Spliit.Group.Page,
+) -> (State, Array(Cmd))
+= (
+  State { ..state, route: Spliit.Routes.Route.Group { id: page.group.id, tab: Spliit.Routes.Tab.Expenses }, content: Content.Shown(page), wanted: None, part: None, search: "", found: None, dialog: None, draft: None, is_busy: false, next_id: "" },
+  if page.is_due {
+    [Cmd.MakeId, Cmd.ReadActive(page.group), Cmd.CatchUp(page.group.id)]
+  } else {
+    [Cmd.MakeId, Cmd.ReadActive(page.group)]
+  },
+)
+
+pub fn on_server(
+  state: State,
+  msg: ServerMsg,
+) -> (State, Array(Cmd))
+= match msg {
+  ServerMsg.Loaded { id, page } => if Spliit.Routes.group_id(state.route) != Some(id) {
+    (state, [])
+  } else {
+    match page {
+      Some(found) => arrived(state: state, page: found),
+      None => (State { ..state, content: Content.NotFound, wanted: None }, []),
+    }
+  },
+  ServerMsg.LoadFailed(id) => (
+    State {
+      ..state,
+      wanted: None,
+      content: if Spliit.Routes.group_id(state.route) == Some(id) && state.content == Content.Loading {
+        Content.Broken
+      } else {
+        state.content
+      },
+    },
+    [],
+  ),
+  ServerMsg.PartLoaded { id, filter, offset, part } => if Spliit.Routes.group_id(state.route) == Some(id) {
+    (with_part(state: state, filter: filter, offset: offset, part: part), [])
+  } else {
+    (state, [])
+  },
+  ServerMsg.PartFailed => (State { ..state, part: None }, []),
+  ServerMsg.CaughtUp(page) => match page_of(state) {
+    Some(old) => if old.group.id == page.group.id {
+      (State { ..state, content: Content.Shown(page) }, [])
+    } else {
+      (state, [])
+    },
+    None => (state, []),
+  },
+  ServerMsg.EndSeen(is_seen) => match page_of(state) {
+    Some(page) => if Spliit.Routes.is_activity(state.route) {
+      match state.log {
+        Some(log) => if !is_seen || state.aside != None {
+          (state, [])
+        } else {
+          (State { ..state, aside: Some(Need.Entries { id: page.group.id, offset: Array.len(log.entries), round: state.round + 1 }), round: state.round + 1 }, [])
+        },
+        None => (state, []),
+      }
+    } else {
+      let part = listed(state, page: page)
+      if is_seen && part.has_more && state.part == None {
+        (ask_part(state: state, filter: state.search, offset: Array.len(part.expenses)), [])
+      } else {
+        (state, [])
+      }
+    },
+    None => (state, []),
+  },
+  ServerMsg.SearchDue(search) => if search == state.search {
+    (ask_part(state: state, filter: search, offset: 0), [])
+  } else {
+    (state, [])
+  },
+  ServerMsg.ActiveRead { group, active } => if Spliit.Routes.group_id(state.route) != Some(group) {
+    (state, [])
+  } else {
+    let known = State { ..state, active: active }
+    (
+      State {
+        ..known,
+        who: "None",
+        dialog: if Text.is_empty(active) && Spliit.Routes.is_list(state.route) {
+          Some(Dialog.WhoAreYou)
+        } else {
+          state.dialog
+        },
+        group_draft: match page_of(state) {
+          Some(page) => if state.group_draft.group == group && Text.is_empty(state.active) {
+            GroupDraft { ..state.group_draft, active: Spliit.Group.name_of(active, participants: page.group.participants) }
+          } else {
+            state.group_draft
+          },
+          None => state.group_draft,
+        },
+        draft: Option.map(
+          state.draft,
+          f: fn(d) => if Text.is_empty(d.paid_by) && Text.is_empty(state.active) {
+            Spliit.Draft.Draft { ..d, paid_by: actor(known) }
+          } else {
+            d
+          },
+        ),
+      },
+      [],
+    )
+  },
+  ServerMsg.IdMade(id) => (State { ..state, next_id: id }, []),
+  ServerMsg.GroupMade(page) => made(state: state, page: page),
+  ServerMsg.ExpenseMade(page) => if Spliit.Routes.group_id(state.route) == Some(page.group.id) {
+    made(state: state, page: page)
+  } else {
+    (state, [Cmd.MakeId])
+  },
+  ServerMsg.SendFailed => (State { ..state, is_busy: false, has_failed: true, dialog: None }, []),
+  ServerMsg.GroupSaved { page, active } => if Spliit.Routes.group_id(state.route) == Some(page.group.id) {
+    (State { ..state, content: Content.Shown(kept(state, page: page)), group_draft: draft_of(page.group, active: active), active: active, is_busy: false }, [Cmd.ReadActive(page.group)])
+  } else {
+    (state, [])
+  },
+  ServerMsg.ShelfRead(shelf) => (with_cards(state: State { ..state, shelf: Some(shelf) }), []),
+  ServerMsg.CardsLoaded { seen, cards } => with_loaded_cards(state: state, seen: seen, cards: cards),
+  ServerMsg.AsideFailed => (State { ..state, aside: None, has_failed: true }, []),
+  ServerMsg.LogLoaded { id, offset, log } => if Spliit.Routes.group_id(state.route) == Some(id) {
+    (with_log(state: state, offset: offset, log: log), [])
+  } else {
+    (state, [])
+  },
+  ServerMsg.ClockRead { zone, today } => match Spliit.Day.parse(today) {
+    Some(day) => (with_clock(state: state, zone: zone, today: day), []),
+    None => (state, []),
+  },
+  ServerMsg.UrlFound(found) => match found {
+    Some(recent) => {
+      let changed = shelve(state: State { ..state, url: "", is_busy: false }, change: fn(shelf) => Shelf { ..shelf, recent: Array.concat([recent], ys: Array.filter(shelf.recent, fn(x) => x.id != recent.id)) })
+      (with_cards(state: changed.0), changed.1)
+    },
+    None => (State { ..state, is_url_wrong: true, is_busy: false }, []),
+  },
+  ServerMsg.Nothing => (state, []),
+}
+
+pub fn title_of(
+  _ state: State,
+) -> Text
+= {
+  let name = match page_of(state) {
+    Some(page) => page.group.name,
+    None => "",
+  }
+  match state.route {
+    Spliit.Routes.Route.Home | Spliit.Routes.Route.Missing(_) => t.homepage.meta_title,
+    Spliit.Routes.Route.Groups => t.groups.my_groups ++ " · Spliit",
+    Spliit.Routes.Route.CreateGroup => t.groups.create_group ++ " · Spliit",
+    Spliit.Routes.Route.CreateExpense { .. } => t.expense_form.expense.create ++ " · " ++ name ++ " · Spliit",
+    Spliit.Routes.Route.EditExpense { .. } => t.expense_form.expense.edit ++ " · " ++ name ++ " · Spliit",
+    Spliit.Routes.Route.Group { tab, .. } => tab_name(tab) ++ " · " ++ name ++ " · Spliit",
+  }
+}
+
+pub fn tab_name(
+  _ tab: Spliit.Routes.Tab,
+) -> Text
+= match tab {
+  Spliit.Routes.Tab.Expenses => t.expenses.title,
+  Spliit.Routes.Tab.Balances => t.balances.title,
+  Spliit.Routes.Tab.Information => t.information.title,
+  Spliit.Routes.Tab.Stats => t.stats.title,
+  Spliit.Routes.Tab.Activity => t.activity.title,
+  Spliit.Routes.Tab.Settings => t.settings.title,
+}
+
+pub machine Site {
+  state: State,
+  flags: Start,
+  ui_msg: UiMsg,
+  server_msg: ServerMsg,
+  cmd: Cmd,
+  init: init,
+  on_ui: on_ui,
+  on_server: on_server,
+}

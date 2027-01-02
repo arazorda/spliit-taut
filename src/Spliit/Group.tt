@@ -1,0 +1,280 @@
+-- What the pages show and what the forms send.
+module Spliit.Group
+realm shared
+
+import Core.Array
+import Core.Option
+import Core.Text
+import Spliit.CurrencyList
+import Spliit.Day
+import Spliit.Money
+import Spliit.Split
+
+pub struct Participant {
+  id: Text,
+  name: Text,
+}
+
+pub type Repeat =
+  | Once
+  | Daily
+  | Weekly
+  | Monthly
+  | Yearly
+
+-- What was paid in another currency, and what one unit of it was worth, as a decimal number.
+pub struct Original {
+  amount: Int,
+  currency: Text,
+  rate: Text,
+}
+
+pub struct Expense {
+  id: Text,
+  title: Text,
+  category: Int,
+  amount: Int,
+  day: Spliit.Day.Day,
+  paid_by: Text,
+  paid_for: Array(Spliit.Split.Share),
+  mode: Spliit.Split.SplitMode,
+  is_reimbursement: Bool,
+  documents: Int,
+  original: Option(Original),
+  notes: Text,
+  repeat: Repeat,
+}
+
+-- Some of the expenses of a group, newest first, and whether there are more after them.
+pub struct Part {
+  expenses: Array(Expense),
+  has_more: Bool,
+}
+
+pub struct Group {
+  id: Text,
+  name: Text,
+  information: Text,
+  symbol: Text,
+  currency_code: Text,
+  participants: Array(Participant),
+}
+
+-- Everything that the pages of a group start with. The tabs need no further question to the server.
+pub struct Page {
+  group: Group,
+  expenses: Array(Expense),
+  has_more: Bool,
+  balances: Array(Spliit.Split.Balance),
+  -- The expense that the address names, when it is not among `expenses`.
+  named: Option(Expense),
+  -- A repeated expense waits for its next copy.
+  is_due: Bool,
+}
+
+-- A new participant has the id "".
+pub struct GroupInput {
+  name: Text,
+  information: Text,
+  symbol: Text,
+  currency_code: Text,
+  participants: Array(Participant),
+}
+
+pub type ActivityKind =
+  | GroupChanged
+  | ExpenseAdded
+  | ExpenseChanged
+  | ExpenseDeleted
+  | DeletionPlanned
+  | GroupRestored
+
+-- `at` is in milliseconds since 1970. `participant` is "" when nobody said who they are.
+pub struct Activity {
+  id: Text,
+  at: Int,
+  kind: ActivityKind,
+  participant: Text,
+  expense: Text,
+  title: Text,
+  is_there: Bool,
+}
+
+pub struct Log {
+  entries: Array(Activity),
+  has_more: Bool,
+}
+
+-- A group that this browser has visited, and who its user is there, or "".
+pub struct Seen {
+  group: Text,
+  participant: Text,
+}
+
+-- What the list of groups shows of one. `net` is what the user of the browser gets, when they said who they are.
+pub struct Card {
+  id: Text,
+  name: Text,
+  participants: Int,
+  created: Int,
+  symbol: Text,
+  currency_code: Text,
+  net: Option(Int),
+}
+
+pub let most_cards: Int = 100
+
+pub struct ExpenseInput {
+  id: Text,
+  title: Text,
+  category: Int,
+  amount: Spliit.Money.Minor,
+  day: Spliit.Day.Day,
+  paid_by: Text,
+  paid_for: Array(Spliit.Split.Share),
+  mode: Spliit.Split.SplitMode,
+  is_reimbursement: Bool,
+  notes: Text,
+  repeat: Repeat,
+}
+
+-- The next time. `anchor` is the day of the month on which it began: after a short month it comes back.
+pub fn after(
+  _ at: Spliit.Day.Day,
+  repeat: Repeat,
+  anchor: Int,
+) -> Spliit.Day.Day
+= match repeat {
+  Repeat.Once => at,
+  Repeat.Daily => Spliit.Day.plus(at, days: 1),
+  Repeat.Weekly => Spliit.Day.plus(at, days: 7),
+  Repeat.Monthly => Spliit.Day.plus_months(at, months: 1, anchor: anchor),
+  Repeat.Yearly => Spliit.Day.plus_months(at, months: 12, anchor: anchor),
+}
+
+pub fn repeat_name(
+  _ repeat: Repeat,
+) -> Text
+= match repeat {
+  Repeat.Once => "NONE",
+  Repeat.Daily => "DAILY",
+  Repeat.Weekly => "WEEKLY",
+  Repeat.Monthly => "MONTHLY",
+  Repeat.Yearly => "YEARLY",
+}
+
+pub fn repeat_of(
+  _ name: Text,
+) -> Repeat
+= match name {
+  "DAILY" => Repeat.Daily,
+  "WEEKLY" => Repeat.Weekly,
+  "MONTHLY" => Repeat.Monthly,
+  "YEARLY" => Repeat.Yearly,
+  _ => Repeat.Once,
+}
+
+pub fn custom(
+  symbol: Text,
+) -> Spliit.Money.Currency
+= Spliit.Money.Currency { code: "", name: "Custom", symbol: symbol, digits: 2 }
+
+pub fn currency(
+  code: Text,
+  symbol: Text,
+) -> Spliit.Money.Currency
+= Option.with_default(Array.find(Spliit.CurrencyList.all, fn(c) => c.code == code), default: custom(symbol: symbol))
+
+pub fn name_of(
+  _ participant: Text,
+  participants: Array(Participant),
+) -> Text
+= match Array.find(participants, fn(p) => p.id == participant) {
+  Some(found) => found.name,
+  None => "",
+}
+
+-- The number of scalars that the original allows in each text. The server checks what the forms check.
+pub type Problem =
+  | NameShort
+  | NameLong
+  | NameTaken
+  | SymbolShort
+  | SymbolLong
+  | NoParticipants
+
+fn problem_of_name(
+  _ name: Text,
+) -> Option(Problem)
+= if Text.utf16_len(name) < 2 {
+  Some(Problem.NameShort)
+} else if Text.utf16_len(name) > 50 {
+  Some(Problem.NameLong)
+} else {
+  None
+}
+
+pub type Place =
+  | Name
+  | Symbol
+  | Participant(Int)
+
+pub struct Fault {
+  place: Place,
+  problem: Problem,
+}
+
+pub fn faults(
+  _ input: GroupInput,
+) -> Array(Fault)
+= {
+  let of_name = match problem_of_name(input.name) {
+    Some(problem) => [Fault { place: Place.Name, problem: problem }],
+    None => [],
+  }
+  let of_symbol = if Text.is_empty(input.symbol) {
+    [Fault { place: Place.Symbol, problem: Problem.SymbolShort }]
+  } else if Text.utf16_len(input.symbol) > 5 {
+    [Fault { place: Place.Symbol, problem: Problem.SymbolLong }]
+  } else {
+    []
+  }
+  let no_names: Array(Text) = []
+  let no_faults: Array(Fault) = []
+  let checked = Array.fold(
+    Array.map(input.participants, fn(p) => p.name),
+    init: (no_names, no_faults),
+    step: fn(acc, name) => {
+      let problem = if Array.contains(acc.0, name) {
+        Some(Problem.NameTaken)
+      } else {
+        problem_of_name(name)
+      }
+      (
+        Array.push(acc.0, value: name),
+        match problem {
+          Some(found) => Array.push(acc.1, value: Fault { place: Place.Participant(Array.len(acc.0)), problem: found }),
+          None => acc.1,
+        },
+      )
+    },
+  )
+  Array.concat(Array.concat(of_name, ys: of_symbol), ys: checked.1)
+}
+
+test "names" = faults(GroupInput { name: "T", information: "", symbol: "$", currency_code: "USD", participants: Array.map(["Ann", "Ann", ""], fn(name) => Participant { id: "", name: name }) }) == [Fault { place: Place.Name, problem: Problem.NameShort }, Fault { place: Place.Participant(1), problem: Problem.NameTaken }, Fault { place: Place.Participant(2), problem: Problem.NameShort }]
+
+-- The rules of the original for an expense. Whether the participants belong to the group is for the database to say.
+pub fn is_valid(
+  _ input: ExpenseInput,
+) -> Bool
+= {
+  let shares = Array.fold(input.paid_for, init: 0, step: fn(sum, s) => sum + s.shares)
+  let count = Array.len(input.paid_for)
+  let title = Text.utf16_len(input.title)
+  title >= 2 && title <= 200 && Text.utf16_len(input.notes) <= 5_000 && Spliit.Money.Minor.to_int(input.amount) != 0 && count >= 1 && count <= 100 && Text.scalar_count(input.id) >= 1 && Text.scalar_count(input.id) <= 64 && Array.all(input.paid_for, fn(s) => s.shares != 0 && s.shares >= -1_000_000_000 && s.shares <= 1_000_000_000) && (match input.mode {
+    Spliit.Split.SplitMode.Evenly | Spliit.Split.SplitMode.ByShares => true,
+    Spliit.Split.SplitMode.ByPercentage => shares == 10_000,
+    Spliit.Split.SplitMode.ByAmount => shares == Spliit.Money.Minor.to_int(input.amount),
+  })
+}
