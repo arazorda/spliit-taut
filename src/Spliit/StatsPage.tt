@@ -21,6 +21,7 @@ import Spliit.Stats
 import Spliit.Ui
 import TautIntl.Show
 
+@lazy
 pub view stats_page(
   state: Spliit.Machine.State,
   group: Spliit.Group.Group,

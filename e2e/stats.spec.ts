@@ -1,6 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import { group } from "./group";
 
+// A service worker hides requests from `page.route`.
+test.use({ serviceWorkers: "block" });
+
 // More expenses than one part of the list holds, so the figures come from the server.
 const open = async (page: Page, count: number) => {
   const { id, alice } = group(count);
