@@ -6,6 +6,7 @@ import Core.Array
 import Core.Int
 import Core.Option
 import Core.Text
+import Spliit.Tongue
 import Spliit.Category
 import Spliit.Day
 import Spliit.Group
@@ -28,25 +29,25 @@ pub view stats_page(
   if state.has_failed {
     div(class: "mb-4 text-sm space-y-2", role: "alert") {
       p() {
-        text(Spliit.Machine.t.groups.load_error)
+        text(state.tongue.words.groups.load_error)
       }
       button(kind: Button, class: Spliit.Ui.secondary, on_click: Spliit.Machine.UiMsg.Retried) {
-        text(Spliit.Machine.t.groups.retry)
+        text(state.tongue.words.groups.retry)
       }
     }
   }
-  summary_card(figures: state.figures, group: group)
-  totals_card(figures: state.figures, group: group, active: state.active)
-  months_card(figures: state.figures, group: group)
+  summary_card(t: state.tongue, figures: state.figures, group: group)
+  totals_card(t: state.tongue, figures: state.figures, group: group, active: state.active)
+  months_card(t: state.tongue, figures: state.figures, group: group)
   chart_card(state: state, group: group)
-  people_card(figures: state.figures, group: group)
-  categories_card(figures: state.figures, group: group)
-  repeating_card(figures: state.figures, group: group)
+  people_card(t: state.tongue, figures: state.figures, group: group)
+  categories_card(t: state.tongue, figures: state.figures, group: group)
+  repeating_card(t: state.tongue, figures: state.figures, group: group)
   match state.dialog {
     Some(Spliit.Machine.Dialog.Picked(pick)) => {
       items_dialog(state: state, group: group, pick: pick)
     },
-    Some(Spliit.Machine.Dialog.DeleteExpense) | Some(Spliit.Machine.Dialog.WhoAreYou) | None => {},
+    Some(Spliit.Machine.Dialog.DeleteExpense) | Some(Spliit.Machine.Dialog.WhoAreYou) | Some(Spliit.Machine.Dialog.ScanMe) | None => {},
   }
 }
 
@@ -57,14 +58,14 @@ view range_fields(
   div(class: "mb-4 flex flex-col items-end gap-2") {
     div(class: "flex items-center gap-2") {
       span(class: "text-sm text-muted-foreground") {
-        text(Spliit.Machine.t.stats.range.label)
+        text(state.tongue.words.stats.range.label)
       }
-      Spliit.Ui.short_list(state: state, which: Spliit.Picker.Which.StatsPeriod, field: "period", test_id: "stats-period", placeholder: "", look: ClassList.of("h-10 w-auto gap-2"), name: Spliit.Machine.t.stats.range.label)
+      Spliit.Ui.short_list(state: state, which: Spliit.Picker.Which.StatsPeriod, field: "period", test_id: "stats-period", placeholder: "", look: ClassList.of("h-10 w-auto gap-2"), name: state.tongue.words.stats.range.label)
     }
     if state.look.period == Spliit.Stats.Period.Custom {
       div(class: "flex flex-wrap items-center justify-end gap-2") {
-        day_field(words: Spliit.Machine.t.stats.range.from, value: state.look.from, is_start: true, other: state.look.to)
-        day_field(words: Spliit.Machine.t.stats.range.to, value: state.look.to, is_start: false, other: state.look.from)
+        day_field(words: state.tongue.words.stats.range.from, value: state.look.from, is_start: true, other: state.look.to)
+        day_field(words: state.tongue.words.stats.range.to, value: state.look.to, is_start: false, other: state.look.from)
       }
     }
   }
@@ -131,10 +132,11 @@ view nothing_yet(
 }
 
 fn money(
+  t: Spliit.Tongue.Tongue,
   _ amount: Int,
   group: Spliit.Group.Group,
 ) -> Text
-= Spliit.GroupPage.money(amount, group: group)
+= Spliit.GroupPage.money(t: t, amount, group: group)
 
 view bar(
   part: Int,
@@ -169,25 +171,28 @@ fn most(
 
 -- Summary ------------------------------------------------------------------------------------------------------------
 view summary_card(
+  t: Spliit.Tongue.Tongue,
   figures: Option(Spliit.Stats.Figures),
   group: Spliit.Group.Group,
 ) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Form, Label, Embedded } = {
-  stat_card(title: Spliit.Machine.t.stats.summary.title, about: Spliit.Machine.t.stats.summary.description, body: key_figures(figures: figures, group: group))
+  stat_card(title: t.words.stats.summary.title, about: t.words.stats.summary.description, body: key_figures(t: t, figures: figures, group: group))
 }
 
 fn span_of(
+  t: Spliit.Tongue.Tongue,
   _ of: Spliit.Stats.Figures,
 ) -> Text
 = match (of.first, of.last) {
   (Some(first), Some(last)) => if first == last {
-    Spliit.Day.show(first, locale: Spliit.Machine.locale)
+    Spliit.Day.show(first, locale: t.code)
   } else {
-    Spliit.Day.show(first, locale: Spliit.Machine.locale) ++ " – " ++ Spliit.Day.show(last, locale: Spliit.Machine.locale)
+    Spliit.Day.show(first, locale: t.code) ++ " – " ++ Spliit.Day.show(last, locale: t.code)
   },
   (None, None) | (None, Some(_)) | (Some(_), None) => "—",
 }
 
 view key_figures(
+  t: Spliit.Tongue.Tongue,
   figures: Option(Spliit.Stats.Figures),
   group: Spliit.Group.Group,
 ) -> View(m) content { Flow, Phrasing } = {
@@ -204,13 +209,13 @@ view key_figures(
     },
     Some(f) => {
       if f.count == 0 {
-        nothing_yet(words: Spliit.Machine.t.stats.summary.empty)
+        nothing_yet(words: t.words.stats.summary.empty)
       } else {
         div(class: "grid grid-cols-2 gap-4") {
-          metric(title: Spliit.Machine.t.stats.summary.expense_count, value: Int.to_text(f.count), note: "", is_small: false)
-          metric(title: Spliit.Machine.t.stats.summary.average_expense, value: money(Spliit.Stats.average(f), group: group), note: "", is_small: false)
-          metric(title: Spliit.Machine.t.stats.summary.largest_expense, value: Option.with_default(Option.map(f.largest, f: fn(l) => money(l.amount, group: group)), default: "—"), note: Option.with_default(Option.map(f.largest, f: fn(l) => l.title), default: ""), is_small: false)
-          metric(title: Spliit.Machine.t.stats.summary.active_span, value: span_of(f), note: "", is_small: true)
+          metric(title: t.words.stats.summary.expense_count, value: Int.to_text(f.count), note: "", is_small: false)
+          metric(title: t.words.stats.summary.average_expense, value: money(t: t, Spliit.Stats.average(f), group: group), note: "", is_small: false)
+          metric(title: t.words.stats.summary.largest_expense, value: Option.with_default(Option.map(f.largest, f: fn(l) => money(t: t, l.amount, group: group)), default: "—"), note: Option.with_default(Option.map(f.largest, f: fn(l) => l.title), default: ""), is_small: false)
+          metric(title: t.words.stats.summary.active_span, value: span_of(t: t, f), note: "", is_small: true)
         }
       }
     },
@@ -248,11 +253,12 @@ view metric(
 
 -- Totals -------------------------------------------------------------------------------------------------------------
 view totals_card(
+  t: Spliit.Tongue.Tongue,
   figures: Option(Spliit.Stats.Figures),
   group: Spliit.Group.Group,
   active: Text,
 ) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Form, Label, Embedded } = {
-  stat_card(title: Spliit.Machine.t.stats.totals.title, about: Spliit.Machine.t.stats.totals.description, body: totals(figures: figures, group: group, active: active))
+  stat_card(title: t.words.stats.totals.title, about: t.words.stats.totals.description, body: totals(t: t, figures: figures, group: group, active: active))
 }
 
 fn person_of(
@@ -262,6 +268,7 @@ fn person_of(
 = Option.with_default(Array.find(figures.people, fn(p) => p.participant == id), default: Spliit.Stats.Person { participant: id, paid: 0, count: 0, share: 0 })
 
 view totals(
+  t: Spliit.Tongue.Tongue,
   figures: Option(Spliit.Stats.Figures),
   group: Spliit.Group.Group,
   active: Text,
@@ -281,24 +288,24 @@ view totals(
       div(class: "flex flex-col space-y-4") {
         total_line(
           words: if f.total < 0 {
-            Spliit.Machine.t.stats.totals.group_earnings
+            t.words.stats.totals.group_earnings
           } else {
-            Spliit.Machine.t.stats.totals.group_spendings
+            t.words.stats.totals.group_spendings
           },
-          value: money(Int.abs(f.total), group: group),
+          value: money(t: t, Int.abs(f.total), group: group),
           look: ClassList.of("text-lg"),
         )
         if Array.any(group.participants, fn(p) => p.id == active) {
           total_line(
             words: if person_of(active, figures: f).paid < 0 {
-              Spliit.Machine.t.stats.totals.your_earnings
+              t.words.stats.totals.your_earnings
             } else {
-              Spliit.Machine.t.stats.totals.your_spendings
+              t.words.stats.totals.your_spendings
             },
-            value: money(Int.abs(person_of(active, figures: f).paid), group: group),
+            value: money(t: t, Int.abs(person_of(active, figures: f).paid), group: group),
             look: signed(person_of(active, figures: f).paid),
           )
-          total_line(words: Spliit.Machine.t.stats.totals.your_share, value: money(Int.abs(person_of(active, figures: f).share), group: group), look: signed(person_of(active, figures: f).share))
+          total_line(words: t.words.stats.totals.your_share, value: money(t: t, Int.abs(person_of(active, figures: f).share), group: group), look: signed(person_of(active, figures: f).share))
         }
       }
     },
@@ -371,18 +378,21 @@ view bar_line(
 }
 
 fn month_name(
+  t: Spliit.Tongue.Tongue,
   _ month: Int,
 ) -> Text
-= Spliit.Day.show_month(month, is_long: false, has_year: true, locale: Spliit.Machine.locale)
+= Spliit.Day.show_month(month, is_long: false, has_year: true, locale: t.code)
 
 view months_card(
+  t: Spliit.Tongue.Tongue,
   figures: Option(Spliit.Stats.Figures),
   group: Spliit.Group.Group,
 ) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Form, Label, Embedded } = {
-  stat_card(title: Spliit.Machine.t.stats.over_time.title, about: Spliit.Machine.t.stats.over_time.description, body: months(figures: figures, group: group))
+  stat_card(title: t.words.stats.over_time.title, about: t.words.stats.over_time.description, body: months(t: t, figures: figures, group: group))
 }
 
 view months(
+  t: Spliit.Tongue.Tongue,
   figures: Option(Spliit.Stats.Figures),
   group: Spliit.Group.Group,
 ) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive, Embedded } = {
@@ -392,33 +402,36 @@ view months(
     },
     Some(f) => {
       if f.count == 0 {
-        nothing_yet(words: Spliit.Machine.t.stats.over_time.empty)
+        nothing_yet(words: t.words.stats.over_time.empty)
       } else {
-        month_lines(sums: Spliit.Stats.by_month(f), group: group)
+        month_lines(t: t, sums: Spliit.Stats.by_month(f), group: group)
       }
     },
   }
 }
 
 view month_lines(
+  t: Spliit.Tongue.Tongue,
   sums: Array(Spliit.Stats.Sum),
   group: Spliit.Group.Group,
 ) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive, Embedded } = {
   div(class: "flex flex-col gap-4") {
     for sum in sums key sum.key {
-      bar_line(pick: Spliit.Stats.Pick.InMonth(sum.key), name: month_name(sum.key), icon: None, value: money(sum.amount, group: group), part: sum.amount, of: most(sums), colour_of: colour(0), title: Spliit.Rich.fill(Spliit.Machine.t.stats.over_time.show_expenses, name: "month", value: month_name(sum.key)))
+      bar_line(pick: Spliit.Stats.Pick.InMonth(sum.key), name: month_name(t: t, sum.key), icon: None, value: money(t: t, sum.amount, group: group), part: sum.amount, of: most(sums), colour_of: colour(0), title: Spliit.Rich.fill(t.words.stats.over_time.show_expenses, name: "month", value: month_name(t: t, sum.key)))
     }
   }
 }
 
 view categories_card(
+  t: Spliit.Tongue.Tongue,
   figures: Option(Spliit.Stats.Figures),
   group: Spliit.Group.Group,
 ) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Form, Label, Embedded } = {
-  stat_card(title: Spliit.Machine.t.stats.by_category.title, about: Spliit.Machine.t.stats.by_category.description, body: categories(figures: figures, group: group))
+  stat_card(title: t.words.stats.by_category.title, about: t.words.stats.by_category.description, body: categories(t: t, figures: figures, group: group))
 }
 
 view categories(
+  t: Spliit.Tongue.Tongue,
   figures: Option(Spliit.Stats.Figures),
   group: Spliit.Group.Group,
 ) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive, Embedded } = {
@@ -428,9 +441,9 @@ view categories(
     },
     Some(f) => {
       if Array.len(Spliit.Stats.by_category(f)) == 0 {
-        nothing_yet(words: Spliit.Machine.t.stats.by_category.empty)
+        nothing_yet(words: t.words.stats.by_category.empty)
       } else {
-        category_lines(sums: Spliit.Stats.by_category(f), group: group)
+        category_lines(t: t, sums: Spliit.Stats.by_category(f), group: group)
       }
     },
   }
@@ -450,12 +463,14 @@ fn ranked(
 }
 
 fn category_name(
+  t: Spliit.Tongue.Tongue,
   _ id: Int,
 ) -> Text
-= Spliit.Category.name(id, t: Spliit.Machine.t)
+= Spliit.Category.name(id, t: t.words)
 
 -- "$90.00 (75%)"
 fn with_share(
+  t: Spliit.Tongue.Tongue,
   _ amount: Int,
   sums: Array(Spliit.Stats.Sum),
   group: Spliit.Group.Group,
@@ -467,16 +482,17 @@ fn with_share(
   } else {
     0
   }
-  money(amount, group: group) ++ " (" ++ Int.to_text(percent) ++ "%)"
+  money(t: t, amount, group: group) ++ " (" ++ Int.to_text(percent) ++ "%)"
 }
 
 view category_lines(
+  t: Spliit.Tongue.Tongue,
   sums: Array(Spliit.Stats.Sum),
   group: Spliit.Group.Group,
 ) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive, Embedded } = {
   div(class: "flex flex-col gap-4") {
     for r in ranked(sums) key r.sum.key {
-      bar_line(pick: Spliit.Stats.Pick.InCategory(r.sum.key), name: category_name(r.sum.key), icon: Some(Spliit.Category.icon(r.sum.key)), value: with_share(r.sum.amount, sums: sums, group: group), part: r.sum.amount, of: most(sums), colour_of: colour(r.at), title: Spliit.Rich.fill(Spliit.Machine.t.stats.by_category.show_expenses, name: "category", value: category_name(r.sum.key)))
+      bar_line(pick: Spliit.Stats.Pick.InCategory(r.sum.key), name: category_name(t: t, r.sum.key), icon: Some(Spliit.Category.icon(r.sum.key)), value: with_share(t: t, r.sum.amount, sums: sums, group: group), part: r.sum.amount, of: most(sums), colour_of: colour(r.at), title: Spliit.Rich.fill(t.words.stats.by_category.show_expenses, name: "category", value: category_name(t: t, r.sum.key)))
     }
   }
 }
@@ -494,11 +510,11 @@ view items_dialog(
           match pick {
             Spliit.Stats.Pick.InCategory(id) => {
               Spliit.Icon.icon(of: Spliit.Category.icon(id), look: ClassList.of("h-4 w-4 shrink-0 text-muted-foreground"))
-              text(category_name(id))
+              text(category_name(t: state.tongue, id))
             },
             Spliit.Stats.Pick.InMonth(month) => {
               span(class: "capitalize") {
-                text(month_name(month))
+                text(month_name(t: state.tongue, month))
               }
             },
           }
@@ -506,8 +522,8 @@ view items_dialog(
         p(id: "dialog-about", class: "text-sm text-muted-foreground") {
           text(
             match pick {
-              Spliit.Stats.Pick.InCategory(_id) => Spliit.Machine.t.stats.by_category.details_description,
-              Spliit.Stats.Pick.InMonth(_month) => Spliit.Machine.t.stats.over_time.details_description,
+              Spliit.Stats.Pick.InCategory(_id) => state.tongue.words.stats.by_category.details_description,
+              Spliit.Stats.Pick.InMonth(_month) => state.tongue.words.stats.over_time.details_description,
             },
           )
         }
@@ -535,10 +551,10 @@ view item_lines(
       if state.part == None {
         div(class: "p-6 text-sm space-y-2", role: "alert") {
           p() {
-            text(Spliit.Machine.t.groups.load_error)
+            text(state.tongue.words.groups.load_error)
           }
           button(kind: Button, class: Spliit.Ui.secondary, on_click: Spliit.Machine.UiMsg.PickOpened(pick)) {
-            text(Spliit.Machine.t.groups.retry)
+            text(state.tongue.words.groups.retry)
           }
         }
       } else {
@@ -554,8 +570,8 @@ view item_lines(
         p(class: "p-6 text-sm text-muted-foreground") {
           text(
             match pick {
-              Spliit.Stats.Pick.InCategory(_id) => Spliit.Machine.t.stats.by_category.details_empty,
-              Spliit.Stats.Pick.InMonth(_month) => Spliit.Machine.t.stats.over_time.details_empty,
+              Spliit.Stats.Pick.InCategory(_id) => state.tongue.words.stats.by_category.details_empty,
+              Spliit.Stats.Pick.InMonth(_month) => state.tongue.words.stats.over_time.details_empty,
             },
           )
         }
@@ -569,12 +585,12 @@ view item_lines(
                     text(item.title)
                   }
                   div(class: "text-xs text-muted-foreground") {
-                    text(Spliit.Day.show(item.day, locale: Spliit.Machine.locale))
+                    text(Spliit.Day.show(item.day, locale: state.tongue.code))
                   }
                 }
                 div(class: "flex shrink-0 items-center gap-1") {
                   span(class: "font-bold tabular-nums") {
-                    text(money(item.amount, group: group))
+                    text(money(t: state.tongue, item.amount, group: group))
                   }
                   Spliit.Icon.icon(of: Spliit.Icon.Icon.ChevronRight, look: ClassList.of("h-4 w-4 text-muted-foreground"))
                 }
@@ -589,13 +605,15 @@ view item_lines(
 
 -- Participants -------------------------------------------------------------------------------------------------------
 view people_card(
+  t: Spliit.Tongue.Tongue,
   figures: Option(Spliit.Stats.Figures),
   group: Spliit.Group.Group,
 ) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Form, Label, Embedded } = {
-  stat_card(title: Spliit.Machine.t.stats.by_participant.title, about: Spliit.Machine.t.stats.by_participant.description, body: people(figures: figures, group: group))
+  stat_card(title: t.words.stats.by_participant.title, about: t.words.stats.by_participant.description, body: people(t: t, figures: figures, group: group))
 }
 
 view people(
+  t: Spliit.Tongue.Tongue,
   figures: Option(Spliit.Stats.Figures),
   group: Spliit.Group.Group,
 ) -> View(m) content { Flow, Phrasing } = {
@@ -613,16 +631,16 @@ view people(
           thead(class: "[&_tr]:border-b") {
             tr(class: "border-b transition-colors hover:bg-muted/50") {
               th(class: "align-middle font-medium text-muted-foreground h-8 px-2 text-left") {
-                text(Spliit.Machine.t.stats.by_participant.participant)
+                text(t.words.stats.by_participant.participant)
               }
               th(class: "align-middle font-medium text-muted-foreground h-8 px-2 text-right") {
-                text(Spliit.Machine.t.stats.by_participant.paid)
+                text(t.words.stats.by_participant.paid)
               }
               th(class: "align-middle font-medium text-muted-foreground h-8 px-2 text-right") {
-                text(Spliit.Machine.t.stats.by_participant.count)
+                text(t.words.stats.by_participant.count)
               }
               th(class: "align-middle font-medium text-muted-foreground h-8 px-2 text-right") {
-                text(Spliit.Machine.t.stats.by_participant.share)
+                text(t.words.stats.by_participant.share)
               }
             }
           }
@@ -633,13 +651,13 @@ view people(
                   text(Spliit.Group.name_of(person.participant, participants: group.participants))
                 }
                 td(class: "align-middle p-2 text-right tabular-nums") {
-                  text(money(person.paid, group: group))
+                  text(money(t: t, person.paid, group: group))
                 }
                 td(class: "align-middle p-2 text-right tabular-nums text-muted-foreground") {
                   text(Int.to_text(person.count))
                 }
                 td(class: "align-middle p-2 text-right tabular-nums text-muted-foreground") {
-                  text(money(person.share, group: group))
+                  text(money(t: t, person.share, group: group))
                 }
               }
             }
@@ -652,16 +670,17 @@ view people(
 
 -- Repeated expenses --------------------------------------------------------------------------------------------------
 view repeating_card(
+  t: Spliit.Tongue.Tongue,
   figures: Option(Spliit.Stats.Figures),
   group: Spliit.Group.Group,
 ) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Form, Label, Embedded } = {
   match figures {
     None => {
-      stat_card(title: Spliit.Machine.t.stats.recurring.title, about: Spliit.Machine.t.stats.recurring.description, body: grey_repeating())
+      stat_card(title: t.words.stats.recurring.title, about: t.words.stats.recurring.description, body: grey_repeating())
     },
     Some(f) => {
       if Array.len(f.repeating) > 0 {
-        stat_card(title: Spliit.Machine.t.stats.recurring.title, about: Spliit.Machine.t.stats.recurring.description, body: repeating(all: f.repeating, group: group))
+        stat_card(title: t.words.stats.recurring.title, about: t.words.stats.recurring.description, body: repeating(t: t, all: f.repeating, group: group))
       }
     },
   }
@@ -675,10 +694,11 @@ view grey_repeating() -> View(m) content { Flow, Phrasing } = {
 }
 
 fn repeat_words(
+  t: Spliit.Tongue.Tongue,
   _ of: Spliit.Stats.Repeating,
 ) -> Text
 = {
-  let w = Spliit.Machine.t.stats.recurring.period
+  let w = t.words.stats.recurring.period
   let template = match of.repeat {
     Spliit.Group.Repeat.Once => "",
     Spliit.Group.Repeat.Daily => w.daily,
@@ -686,33 +706,34 @@ fn repeat_words(
     Spliit.Group.Repeat.Monthly => w.monthly,
     Spliit.Group.Repeat.Yearly => w.yearly,
   }
-  Spliit.Rich.counted(template, count: of.count, locale: Spliit.Machine.locale)
+  Spliit.Rich.counted(template, count: of.count, locale: t.code)
 }
 
 view repeating(
+  t: Spliit.Tongue.Tongue,
   all: Array(Spliit.Stats.Repeating),
   group: Spliit.Group.Group,
 ) -> View(m) content { Flow, Phrasing } = {
   div(class: "flex flex-col gap-4") {
     div() {
       div(class: "text-muted-foreground") {
-        text(Spliit.Machine.t.stats.recurring.estimated_monthly)
+        text(t.words.stats.recurring.estimated_monthly)
       }
       div(class: "text-lg") {
-        text(money(Spliit.Stats.per_month(all), group: group))
+        text(money(t: t, Spliit.Stats.per_month(all), group: group))
       }
       div(class: "text-sm text-muted-foreground") {
-        text(Spliit.Rich.fill(Spliit.Machine.t.stats.recurring.estimated_yearly, name: "amount", value: money(Spliit.Stats.per_year(all), group: group)))
+        text(Spliit.Rich.fill(t.words.stats.recurring.estimated_yearly, name: "amount", value: money(t: t, Spliit.Stats.per_year(all), group: group)))
       }
     }
     div(class: "flex flex-col gap-2") {
       for one in all key Spliit.Group.repeat_name(one.repeat) {
         div(class: "flex items-center justify-between gap-2 text-sm") {
           span(class: "text-muted-foreground") {
-            text(repeat_words(one))
+            text(repeat_words(t: t, one))
           }
           span(class: "tabular-nums") {
-            text(money(one.total, group: group))
+            text(money(t: t, one.total, group: group))
           }
         }
       }
@@ -730,21 +751,21 @@ view chart_card(
       div(class: "flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between") {
         div(class: "shrink-0") {
           h3(class: "text-2xl font-semibold leading-none tracking-tight") {
-            text(Spliit.Machine.t.stats.monthly_spending.title)
+            text(state.tongue.words.stats.monthly_spending.title)
           }
-          Spliit.Ui.hint(words: Spliit.Machine.t.stats.monthly_spending.description)
+          Spliit.Ui.hint(words: state.tongue.words.stats.monthly_spending.description)
         }
         div(class: "flex flex-wrap items-center gap-2 sm:min-w-0 sm:justify-end") {
           label(class: "flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-input px-2 text-xs text-muted-foreground", html_for: "round-amounts") {
             Spliit.Ui.tick(id: "round-amounts", is_on: state.look.is_rounded, on_tick: Spliit.Machine.UiMsg.RoundTicked, look: ClassList.of("h-3.5 w-3.5"))
             span() {
-              text(Spliit.Machine.t.stats.monthly_spending.round_amounts_label)
+              text(state.tongue.words.stats.monthly_spending.round_amounts_label)
             }
           }
-          Spliit.Ui.short_list(state: state, which: Spliit.Picker.Which.StatsGrouping, field: "grouping", test_id: "stats-grouping", placeholder: "", look: ClassList.of("h-8 w-28"), name: Spliit.Machine.t.stats.monthly_spending.grouping_label)
-          div(aria_label: Spliit.Machine.t.stats.monthly_spending.chart_type_label, class: "inline-flex h-8 shrink-0 rounded-md border border-input bg-background", role: "group") {
-            kind_button(is_columns: false, is_on: !state.look.is_columns, words: Spliit.Machine.t.stats.monthly_spending.chart_types.bars, icon: Spliit.Icon.Icon.ChartBarStacked, side: ClassList.of("rounded-l-md"))
-            kind_button(is_columns: true, is_on: state.look.is_columns, words: Spliit.Machine.t.stats.monthly_spending.chart_types.columns, icon: Spliit.Icon.Icon.ChartColumnStacked, side: ClassList.of("rounded-r-md"))
+          Spliit.Ui.short_list(state: state, which: Spliit.Picker.Which.StatsGrouping, field: "grouping", test_id: "stats-grouping", placeholder: "", look: ClassList.of("h-8 w-28"), name: state.tongue.words.stats.monthly_spending.grouping_label)
+          div(aria_label: state.tongue.words.stats.monthly_spending.chart_type_label, class: "inline-flex h-8 shrink-0 rounded-md border border-input bg-background", role: "group") {
+            kind_button(is_columns: false, is_on: !state.look.is_columns, words: state.tongue.words.stats.monthly_spending.chart_types.bars, icon: Spliit.Icon.Icon.ChartBarStacked, side: ClassList.of("rounded-l-md"))
+            kind_button(is_columns: true, is_on: state.look.is_columns, words: state.tongue.words.stats.monthly_spending.chart_types.columns, icon: Spliit.Icon.Icon.ChartColumnStacked, side: ClassList.of("rounded-r-md"))
           }
         }
       }
@@ -757,10 +778,10 @@ view chart_card(
         Some(f) => {
           if f.count == 0 {
             p(class: "text-sm text-muted-foreground py-4") {
-              text(Spliit.Machine.t.stats.monthly_spending.no_data)
+              text(state.tongue.words.stats.monthly_spending.no_data)
             }
           } else {
-            drawn_chart(chart: Spliit.Stats.chart(f, is_detailed: state.look.is_detailed, today: state.today), look: state.look, group: group)
+            drawn_chart(t: state.tongue, chart: Spliit.Stats.chart(f, is_detailed: state.look.is_detailed, today: state.today), look: state.look, group: group)
           }
         },
       }
@@ -821,13 +842,14 @@ fn kind_icon(
 }
 
 fn kind_name(
+  t: Spliit.Tongue.Tongue,
   _ key: Int,
   look: Spliit.Stats.Look,
 ) -> Text
 = if look.is_detailed {
-  category_name(key)
+  category_name(t: t, key)
 } else {
-  Spliit.Category.grouping_name(key, t: Spliit.Machine.t)
+  Spliit.Category.grouping_name(key, t: t.words)
 }
 
 fn kind_colour(
@@ -837,29 +859,32 @@ fn kind_colour(
 = colour(Option.with_default(Array.find_index(chart.kinds, fn(k) => k.key == key), default: 0))
 
 fn chart_money(
+  t: Spliit.Tongue.Tongue,
   _ amount: Int,
   look: Spliit.Stats.Look,
   group: Spliit.Group.Group,
 ) -> Text
 = if look.is_rounded {
-  Spliit.Money.show_whole(amount, currency: Spliit.Machine.currency_of(group), locale: Spliit.Machine.locale)
+  Spliit.Money.show_whole(amount, currency: Spliit.Machine.currency_of(group), locale: t.code)
 } else {
-  money(amount, group: group)
+  money(t: t, amount, group: group)
 }
 
 fn long_month(
+  t: Spliit.Tongue.Tongue,
   _ month: Int,
 ) -> Text
-= Spliit.Day.show_month(month, is_long: true, has_year: true, locale: Spliit.Machine.locale)
+= Spliit.Day.show_month(month, is_long: true, has_year: true, locale: t.code)
 
 -- "March 2026 - Food and Drink: $90 (75%)"
 fn part_title(
+  t: Spliit.Tongue.Tongue,
   _ part: Spliit.Stats.Sum,
   column: Spliit.Stats.Column,
   look: Spliit.Stats.Look,
   group: Spliit.Group.Group,
 ) -> Text
-= long_month(column.month) ++ " - " ++ kind_name(part.key, look: look) ++ ": " ++ chart_money(part.amount, look: look, group: group) ++ " (" ++ TautIntl.Show.percent(locale: Spliit.Machine.locale, part: part.amount, whole: column.spent) ++ ")"
+= long_month(t: t, column.month) ++ " - " ++ kind_name(t: t, part.key, look: look) ++ ": " ++ chart_money(t: t, part.amount, look: look, group: group) ++ " (" ++ TautIntl.Show.percent(locale: t.code, part: part.amount, whole: column.spent) ++ ")"
 
 -- The months are of more than one year.
 fn has_years(
@@ -871,6 +896,7 @@ fn has_years(
 }
 
 view drawn_chart(
+  t: Spliit.Tongue.Tongue,
   chart: Spliit.Stats.Chart,
   look: Spliit.Stats.Look,
   group: Spliit.Group.Group,
@@ -884,14 +910,14 @@ view drawn_chart(
   ) {
     section(class: "space-y-3") {
       h3(class: "text-sm font-semibold") {
-        text(Spliit.Machine.t.stats.monthly_spending.stacked_title)
+        text(t.words.stats.monthly_spending.stacked_title)
       }
       if look.is_columns {
-        columns(chart: chart, look: look, group: group)
+        columns(t: t, chart: chart, look: look, group: group)
       } else {
         div(class: "max-h-[32rem] space-y-2 overflow-y-auto pr-1") {
           for column in chart.columns key column.month {
-            row(chart: chart, column: column, look: look, group: group)
+            row(t: t, chart: chart, column: column, look: look, group: group)
           }
         }
       }
@@ -910,7 +936,7 @@ view drawn_chart(
               Spliit.Icon.icon(of: kind_icon(kind.key, look: look), look: ClassList.of("h-3.5 w-3.5"))
             }
             span(class: "truncate") {
-              text(kind_name(kind.key, look: look))
+              text(kind_name(t: t, kind.key, look: look))
             }
           }
         }
@@ -931,6 +957,7 @@ fn size(
 }
 
 view row(
+  t: Spliit.Tongue.Tongue,
   chart: Spliit.Stats.Chart,
   column: Spliit.Stats.Column,
   look: Spliit.Stats.Look,
@@ -938,13 +965,13 @@ view row(
 ) -> View(m) content { Flow, Phrasing, Embedded } = {
   div(class: "grid grid-cols-[4.5rem_minmax(0,1fr)] items-center gap-2 text-sm sm:grid-cols-[6rem_minmax(0,1fr)]") {
     div(class: "text-muted-foreground") {
-      text(Spliit.Day.show_month(column.month, is_long: false, has_year: has_years(chart), locale: Spliit.Machine.locale))
+      text(Spliit.Day.show_month(column.month, is_long: false, has_year: has_years(chart), locale: t.code))
     }
     div(class: "grid items-center gap-2 grid-cols-[var(--columns)]", style_vars: { columns: Spliit.Money.fixed(size(column, chart: chart), digits: 4) ++ "fr max-content " ++ Spliit.Money.fixed(10_000 - size(column, chart: chart), digits: 4) ++ "fr" }) {
       div(class: "h-7 min-w-0 overflow-hidden rounded-md bg-muted") {
         div(class: "flex h-full") {
           for part in column.parts key part.key {
-            div(aria_label: part_title(part, column: column, look: look, group: group), title: part_title(part, column: column, look: look, group: group), class: "flex h-full min-w-[2px] items-center justify-start gap-1 overflow-hidden border-y border-transparent px-1.5 text-[11px] font-medium w-[var(--width)] bg-[var(--tint)] text-background", style_vars: { width: Spliit.Stats.percent(Spliit.Stats.share(part.amount, of: column.spent)), tint: kind_colour(part.key, chart: chart) }) {
+            div(aria_label: part_title(t: t, part, column: column, look: look, group: group), title: part_title(t: t, part, column: column, look: look, group: group), class: "flex h-full min-w-[2px] items-center justify-start gap-1 overflow-hidden border-y border-transparent px-1.5 text-[11px] font-medium w-[var(--width)] bg-[var(--tint)] text-background", style_vars: { width: Spliit.Stats.percent(Spliit.Stats.share(part.amount, of: column.spent)), tint: kind_colour(part.key, chart: chart) }) {
               if Spliit.Stats.share(part.amount, of: column.spent) >= 600 {
                 Spliit.Icon.icon(of: kind_icon(part.key, look: look), look: ClassList.of("h-3.5 w-3.5 shrink-0 opacity-80"))
               }
@@ -953,7 +980,7 @@ view row(
         }
       }
       div(class: "text-left text-xs text-muted-foreground") {
-        text(chart_money(column.spent, look: look, group: group))
+        text(chart_money(t: t, column.spent, look: look, group: group))
       }
     }
   }
@@ -961,6 +988,7 @@ view row(
 
 -- The newest month is at the end, so the scroller starts there: it runs from right to left, and its content does not.
 view columns(
+  t: Spliit.Tongue.Tongue,
   chart: Spliit.Stats.Chart,
   look: Spliit.Stats.Look,
   group: Spliit.Group.Group,
@@ -971,12 +999,12 @@ view columns(
         div(class: "flex min-w-0 flex-col items-center gap-2") {
           div(class: "flex h-56 w-full flex-col items-center justify-end") {
             div(class: "mb-1 max-w-full truncate px-0.5 text-center text-[10px] leading-none text-muted-foreground") {
-              text(chart_money(column.spent, look: look, group: group))
+              text(chart_money(t: t, column.spent, look: look, group: group))
             }
-            div(class: "flex w-full max-w-14 items-end rounded-md bg-muted h-[var(--height)]", title: long_month(column.month) ++ ": " ++ chart_money(column.spent, look: look, group: group), style_vars: { height: "calc(12rem * " ++ Spliit.Money.fixed(size(column, chart: chart), digits: 4) ++ ")" }) {
+            div(class: "flex w-full max-w-14 items-end rounded-md bg-muted h-[var(--height)]", title: long_month(t: t, column.month) ++ ": " ++ chart_money(t: t, column.spent, look: look, group: group), style_vars: { height: "calc(12rem * " ++ Spliit.Money.fixed(size(column, chart: chart), digits: 4) ++ ")" }) {
               div(class: "flex h-full w-full flex-col-reverse overflow-hidden rounded-md") {
                 for part in column.parts key part.key {
-                  div(aria_label: part_title(part, column: column, look: look, group: group), title: part_title(part, column: column, look: look, group: group), class: "flex min-h-[3px] items-center justify-center overflow-hidden border-x border-transparent px-0.5 h-[var(--height)] bg-[var(--tint)] text-background", style_vars: { height: Spliit.Stats.percent(Spliit.Stats.share(part.amount, of: column.spent)), tint: kind_colour(part.key, chart: chart) }) {
+                  div(aria_label: part_title(t: t, part, column: column, look: look, group: group), title: part_title(t: t, part, column: column, look: look, group: group), class: "flex min-h-[3px] items-center justify-center overflow-hidden border-x border-transparent px-0.5 h-[var(--height)] bg-[var(--tint)] text-background", style_vars: { height: Spliit.Stats.percent(Spliit.Stats.share(part.amount, of: column.spent)), tint: kind_colour(part.key, chart: chart) }) {
                     if Spliit.Stats.share(part.amount, of: column.spent) >= 800 {
                       Spliit.Icon.icon(of: kind_icon(part.key, look: look), look: ClassList.of("h-3.5 w-3.5 shrink-0 opacity-80"))
                     }
@@ -987,7 +1015,7 @@ view columns(
           }
           div(class: "w-full min-w-0 text-center text-[10px] leading-tight text-muted-foreground") {
             div(class: "truncate") {
-              text(Spliit.Day.show_month(column.month, is_long: false, has_year: false, locale: Spliit.Machine.locale))
+              text(Spliit.Day.show_month(column.month, is_long: false, has_year: false, locale: t.code))
             }
             if has_years(chart) {
               div() {

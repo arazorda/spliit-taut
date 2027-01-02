@@ -11,6 +11,7 @@ import Spliit.CurrencyList
 import Spliit.Group
 import Spliit.Money
 import Spliit.Stats
+import Spliit.Tongue
 import Spliit.Words
 
 pub type Which =
@@ -70,13 +71,18 @@ fn currency_choice(
 
 -- The common ones first.
 pub fn currencies(
-  t: Spliit.Words.Words,
+  tongue: Spliit.Tongue.Tongue,
   custom: Text,
 ) -> Array(Choice)
 = {
-  let sides = Array.partition(Spliit.CurrencyList.all, fn(c) => Array.contains(common, c.code))
-  let named = Array.map(Array.concat(sides.0, ys: sides.1), fn(c) => currency_choice(c: c, t: t))
-  Array.concat([Choice { value: "", label: custom, heading: t.currencies.custom.heading }], ys: named)
+  let list = if Array.len(tongue.currencies) == 0 {
+    Spliit.CurrencyList.all
+  } else {
+    Array.map(Array.zip(Spliit.CurrencyList.all, tongue.currencies), fn(pair) => Spliit.Money.Currency { ..pair.0, name: pair.1 })
+  }
+  let sides = Array.partition(list, fn(c) => Array.contains(common, c.code))
+  let named = Array.map(Array.concat(sides.0, ys: sides.1), fn(c) => currency_choice(c: c, t: tongue.words))
+  Array.concat([Choice { value: "", label: custom, heading: tongue.words.currencies.custom.heading }], ys: named)
 }
 
 pub fn categories(
@@ -169,4 +175,4 @@ pub fn moved(
   _ => highlighted,
 }
 
-test "a search finds a currency by its code and its name" = Array.map(Array.concat(matching(currencies(t: Spliit.Words.english, custom: "Custom"), search: "us do"), ys: matching(currencies(t: Spliit.Words.english, custom: "Custom"), search: "gbp")), fn(c) => c.value) == ["USD", "AUD", "GBP"]
+test "a search finds a currency by its code and its name" = Array.map(Array.concat(matching(currencies(tongue: Spliit.Tongue.english, custom: "Custom"), search: "us do"), ys: matching(currencies(tongue: Spliit.Tongue.english, custom: "Custom"), search: "gbp")), fn(c) => c.value) == ["USD", "AUD", "GBP"]

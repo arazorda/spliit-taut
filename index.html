@@ -13,10 +13,36 @@
   <meta property="og:image" content="/banner.png">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/android-chrome-192x192.png" sizes="192x192" type="image/png">
+  <link rel="icon" href="/android-chrome-512x512.png" sizes="512x512" type="image/png">
+  <link rel="apple-touch-icon" href="/logo/192x192.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <script>
+    // Before the page is drawn, so that it never shows the other theme first.
+    (() => {
+      const system = matchMedia("(prefers-color-scheme: dark)"), root = document.documentElement;
+      const kept = () => { try { return localStorage.theme; } catch {} };
+      const show = () => {
+        const isDark = kept() === "dark" || (kept() !== "light" && system.matches);
+        root.classList.toggle("dark", isDark);
+        root.classList.toggle("light", !isDark);
+        root.style.colorScheme = isDark ? "dark" : "light";
+      };
+      globalThis.setTheme = (name) => { try { localStorage.theme = name; } catch {} show(); };
+      system.addEventListener("change", show);
+      addEventListener("storage", show);
+      show();
+    })();
+  </script>
   <link rel="stylesheet" href="/app.css">
 </head>
 <body class="bg-slate-50 bg-opacity-30 dark:bg-background">
   <div id="app" class="min-h-[100dvh] flex flex-col items-stretch"></div>
   <script type="module" src="/app.mjs"></script>
+  <script>
+    addEventListener("load", () => {
+      navigator.serviceWorker?.register("/sw.js");
+      if ("standalone" in navigator) document.head.append(Object.assign(document.createElement("script"), { src: "/splash.js" }));
+    });
+  </script>
 </body>
 </html>

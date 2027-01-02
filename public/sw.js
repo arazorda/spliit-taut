@@ -1,148 +1,83 @@
-/*
- * Spliit service worker.
- *
- * A lightweight, dependency-free service worker that caches static assets to
- * save bandwidth and improve load performance, while always serving fresh data
- * for dynamic/API requests.
- *
- * Caching strategy:
- *  - Immutable, content-hashed assets (/_next/static, /logo, icons, fonts):
- *    cache-first — fetched from the network once, then served from cache.
- *  - Optimized images (/_next/image): stale-while-revalidate.
- *  - Page navigations: network-first with a cached fallback, then the offline
- *    page when both network and cache miss.
- *  - API / tRPC requests and any non-GET request: never cached (always network),
- *    so expense data is never stale.
- *
- * Bump CACHE_VERSION to invalidate all previously cached content on deploy.
- */
+// Keeps the app's files, and the pages that were opened, for when there is no network.
+//
+// - A page names its files under /_taut/build/<build>/. What is at such an address never changes, so it is asked for once.
+// - Pages come from the network. Without one, the last copy is shown, and offline.html if there is none.
+// - Pictures come from the cache and are renewed behind the scenes.
+// - Everything else, such as calls to the server, is not touched.
+//
+// One cache holds the pages and the files of one build. It goes as soon as a page of another build arrives, so a kept page
+// always finds the files it was made with.
 
-const CACHE_VERSION = 'v1'
-const PRECACHE = `spliit-precache-${CACHE_VERSION}`
-const RUNTIME = `spliit-runtime-${CACHE_VERSION}`
-const IMAGE_CACHE = `spliit-images-${CACHE_VERSION}`
-
-const OFFLINE_URL = '/offline.html'
-
-// Minimal app shell precached on install so the app can boot offline.
-const PRECACHE_URLS = [
-  OFFLINE_URL,
-  '/manifest.webmanifest',
-  '/logo-with-text.png',
-  '/logo/192x192.png',
-  '/logo/512x512.png',
-]
+const FIXED = 'spliit-fixed'
+const OFFLINE = '/offline.html'
+const ALWAYS = [OFFLINE, '/manifest.webmanifest', '/logo-with-text.png', '/logo/192x192.png', '/logo/512x512.png']
+const BUILD = /\/_taut\/build\/([0-9a-f]{16})\//
 
 self.addEventListener('install', (event) => {
+  // The worker holds no files of the app itself, so a new one can take over at once.
+  self.skipWaiting()
   event.waitUntil(
-    (async () => {
-      const cache = await caches.open(PRECACHE)
-      // Use `addAll` per-URL so a single missing asset does not abort install.
-      await Promise.allSettled(
-        PRECACHE_URLS.map((url) => cache.add(new Request(url, { cache: 'reload' }))),
-      )
-      // Note: we intentionally do NOT call skipWaiting() here. A new worker
-      // stays in the "waiting" state until the page explicitly tells it to
-      // activate (see the message handler below), which lets the UI prompt the
-      // user to reload instead of swapping assets out from under a live page.
-    })(),
+    caches
+      .open(FIXED)
+      .then((cache) => Promise.allSettled(ALWAYS.map((path) => cache.add(new Request(path, { cache: 'reload' }))))),
   )
 })
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    (async () => {
-      const keep = new Set([PRECACHE, RUNTIME, IMAGE_CACHE])
-      const keys = await caches.keys()
-      await Promise.all(
-        keys.map((key) => (keep.has(key) ? undefined : caches.delete(key))),
-      )
-      await self.clients.claim()
-    })(),
-  )
-})
+self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()))
 
-/** Cache-first: serve from cache, falling back to network and storing the result. */
-async function cacheFirst(request, cacheName) {
-  // Match across all caches (including PRECACHE) so precached assets such as
-  // the offline page's logo are served even before they land in `cacheName`.
-  const cached = await caches.match(request)
-  if (cached) return cached
-  const cache = await caches.open(cacheName)
-  const response = await fetch(request)
-  if (response && response.ok) cache.put(request, response.clone())
-  return response
+async function keepPage(request, response) {
+  const build = BUILD.exec(await response.clone().text())?.[1]
+  if (!build) return
+  const name = `spliit-${build}`
+  const others = (await caches.keys()).filter((key) => key !== FIXED && key !== name)
+  await Promise.all(others.map((key) => caches.delete(key)))
+  await (await caches.open(name)).put(request, response)
 }
 
-/** Stale-while-revalidate: serve cache immediately, refresh in the background. */
-async function staleWhileRevalidate(request, cacheName) {
-  const cache = await caches.open(cacheName)
-  const cached = await cache.match(request)
-  const network = fetch(request)
-    .then((response) => {
-      if (response && response.ok) cache.put(request, response.clone())
-      return response
-    })
-    .catch(() => undefined)
-  return cached || (await network) || Response.error()
-}
-
-/** Network-first: try the network, fall back to cache, then the offline page. */
-async function networkFirst(request, cacheName) {
-  const cache = await caches.open(cacheName)
+async function page(event) {
   try {
-    const response = await fetch(request)
-    if (response && response.ok) cache.put(request, response.clone())
+    const response = await fetch(event.request)
+    if (response.ok) event.waitUntil(keepPage(event.request, response.clone()))
     return response
-  } catch (err) {
-    const cached = await cache.match(request)
-    if (cached) return cached
-    const offline = await caches.match(OFFLINE_URL)
-    if (offline) return offline
-    throw err
+  } catch (error) {
+    const kept = (await caches.match(event.request)) ?? (await caches.match(OFFLINE))
+    if (kept) return kept
+    throw error
   }
 }
 
-function isStaticAsset(url) {
-  return (
-    url.pathname.startsWith('/_next/static/') ||
-    url.pathname.startsWith('/logo/') ||
-    /\.(?:js|css|woff2?|ttf|otf|eot|png|svg|ico|webp|gif|jpg|jpeg)$/.test(
-      url.pathname,
-    )
-  )
+async function buildFile(event, build) {
+  const kept = await caches.match(event.request)
+  if (kept) return kept
+  const response = await fetch(event.request)
+  // The server marks what is really of this build. A page of an older one gets today's files, which are not kept.
+  if (response.ok && response.headers.get('cache-control')?.includes('immutable')) {
+    const copy = response.clone()
+    event.waitUntil(caches.open(`spliit-${build}`).then((cache) => cache.put(event.request, copy)))
+  }
+  return response
+}
+
+async function picture(event) {
+  const cache = await caches.open(FIXED)
+  const kept = await cache.match(event.request)
+  const fresh = fetch(event.request).then(async (response) => {
+    if (response.ok) await cache.put(event.request, response.clone())
+    return response
+  })
+  if (!kept) return fresh
+  event.waitUntil(fresh.catch(() => {}))
+  return kept
 }
 
 self.addEventListener('fetch', (event) => {
   const { request } = event
   const url = new URL(request.url)
-
-  // Only handle same-origin GET requests; let everything else hit the network.
   if (request.method !== 'GET' || url.origin !== self.location.origin) return
-
-  // Never cache dynamic data — always go to the network.
-  if (url.pathname.startsWith('/api/')) return
-
-  // Page navigations: network-first with offline fallback.
-  if (request.mode === 'navigate') {
-    event.respondWith(networkFirst(request, RUNTIME))
-    return
-  }
-
-  // Optimized images: stale-while-revalidate (URLs vary by query params).
-  if (url.pathname.startsWith('/_next/image')) {
-    event.respondWith(staleWhileRevalidate(request, IMAGE_CACHE))
-    return
-  }
-
-  // Immutable static assets: cache-first.
-  if (isStaticAsset(url)) {
-    event.respondWith(cacheFirst(request, RUNTIME))
-    return
-  }
-})
-
-// Allow the page to trigger an immediate activation of a waiting worker.
-self.addEventListener('message', (event) => {
-  if (event.data === 'SKIP_WAITING') self.skipWaiting()
+  const build = BUILD.exec(url.pathname)?.[1]
+  if (build) event.respondWith(buildFile(event, build))
+  else if (request.mode === 'navigate') {
+    // A file to download is not a page.
+    if (!url.pathname.includes('/export/')) event.respondWith(page(event))
+  } else if (request.destination === 'image' || ALWAYS.includes(url.pathname)) event.respondWith(picture(event))
 })

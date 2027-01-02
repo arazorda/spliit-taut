@@ -1,0 +1,584 @@
+-- QR codes with the highest error correction (level H), for short texts such as the address of a group.
+module Spliit.Qr
+realm shared
+
+import Core.Array
+import Core.Int
+import Core.Option
+import Core.Text
+import Core.WrapInt32
+
+-- The size of each version: its data bytes and blocks at level H, and the error correction bytes of a block.
+struct Version {
+  number: Int,
+  data: Int,
+  blocks: Int,
+  check: Int,
+  -- The centres of the small squares.
+  marks: Array(Int),
+}
+
+let versions: Array(Version) = [Version { number: 3, data: 26, blocks: 2, check: 22, marks: [6, 22] }, Version { number: 4, data: 36, blocks: 4, check: 16, marks: [6, 26] }, Version { number: 5, data: 46, blocks: 4, check: 22, marks: [6, 30] }, Version { number: 6, data: 60, blocks: 4, check: 28, marks: [6, 34] }, Version { number: 7, data: 66, blocks: 5, check: 26, marks: [6, 22, 38] }, Version { number: 8, data: 86, blocks: 6, check: 26, marks: [6, 24, 42] }, Version { number: 9, data: 100, blocks: 8, check: 24, marks: [6, 26, 46] }, Version { number: 10, data: 122, blocks: 8, check: 28, marks: [6, 28, 50] }, Version { number: 11, data: 140, blocks: 11, check: 24, marks: [6, 30, 54] }, Version { number: 12, data: 158, blocks: 11, check: 28, marks: [6, 32, 58] }, Version { number: 13, data: 180, blocks: 16, check: 22, marks: [6, 34, 62] }]
+
+pub struct Code {
+  size: Int,
+  -- Row after row: true for a dark square.
+  squares: Array(Bool),
+}
+
+fn up_to(
+  n: Int,
+  acc: Array(Int),
+) -> Array(Int)
+= if Array.len(acc) >= n {
+  acc
+} else {
+  up_to(n: n, acc: Array.push(acc, value: Array.len(acc)))
+}
+
+fn first(
+  _ n: Int,
+) -> Array(Int)
+= up_to(n: n, acc: [])
+
+@commutative
+fn xor(
+  _ a: Int,
+  _ b: Int,
+) -> Int
+= WrapInt32.to_int(WrapInt32.xor(WrapInt32.from_int(a), WrapInt32.from_int(b)))
+
+fn part(
+  _ n: Int,
+  by: Int,
+) -> Int
+  requires by > 0
+= Int.div_euclid(lhs: n, rhs: by)
+
+-- Bit `i` of `n`. Bit 0 is worth 1.
+fn bit(
+  _ n: Int,
+  at: Int,
+) -> Bool
+= Int.rem_euclid(lhs: part(n, by: Int.max(1, Int.pow(2, Int.max(0, at)))), rhs: 2) == 1
+
+-- Error correction ----------------------------------------------------------------------------------------------------
+-- The powers of 2 in the field of 256 elements, twice, so that two logarithms can be added.
+let powers: Array(Int) = Array.fold(
+  first(509),
+  init: [1],
+  step: fn(acc, i) => {
+    let next = Array.get(acc, i) * 2
+    Array.push(
+      acc,
+      value: if next > 255 {
+        xor(next, 285)
+      } else {
+        next
+      },
+    )
+  },
+)
+
+let logarithms: Array(Int) = Array.map(
+  first(256),
+  fn(n) => match Array.index_of(powers, n) {
+    Some(i) => i,
+    None => 0,
+  },
+)
+
+@commutative
+fn times(
+  _ a: Int,
+  _ b: Int,
+) -> Int
+= if a == 0 || b == 0 {
+  0
+} else {
+  Array.get(powers, Array.get(logarithms, a) + Array.get(logarithms, b))
+}
+
+-- The divisor for `n` error correction bytes, without its leading 1.
+fn divisor(
+  _ n: Int,
+) -> Array(Int)
+= Array.fold(
+  first(n),
+  init: Array.map(
+    first(n),
+    fn(i) => if i == n - 1 {
+      1
+    } else {
+      0
+    },
+  ),
+  step: fn(acc, k) => Array.map(
+    first(n),
+    fn(i) => {
+      let own = times(Array.get(acc, i), Array.get(powers, k))
+      if i + 1 < n {
+        xor(own, Array.get(acc, i + 1))
+      } else {
+        own
+      }
+    },
+  ),
+)
+
+fn check_bytes(
+  _ data: Array(Int),
+  by: Array(Int),
+) -> Array(Int)
+= Array.fold(
+  data,
+  init: Array.map(by, fn(_one) => 0),
+  step: fn(acc, byte) => {
+    let lead = xor(byte, Array.get(acc, 0))
+    Array.map(Array.zip(Array.push(Array.drop(acc, 1), value: 0), by), fn(pair) => xor(pair.0, times(pair.1, lead)))
+  },
+)
+
+-- Byte `i` of every block, then byte `i + 1`, and so on.
+fn woven(
+  _ blocks: Array(Array(Int)),
+) -> Array(Int)
+= {
+  let longest = Array.fold(blocks, init: 0, step: fn(most, block) => Int.max(most, Array.len(block)))
+  Array.flat_map(
+    first(longest),
+    fn(i) => Array.filter_map(
+      blocks,
+      fn(block) => if i < Array.len(block) {
+        Some(Array.get(block, i))
+      } else {
+        None
+      },
+    ),
+  )
+}
+
+fn all_bytes(
+  _ data: Array(Int),
+  version: Version,
+) -> Array(Int)
+= {
+  let by = divisor(version.check)
+  let count = Int.max(1, version.blocks)
+  let short = part(version.data, by: count)
+  let first_long = count - Int.rem_euclid(lhs: version.data, rhs: count)
+  let blocks = Array.map(
+    first(count),
+    fn(i) => {
+      let start = i * short + Int.max(0, i - first_long)
+      Array.take(
+        Array.drop(data, start),
+        if i < first_long {
+          short
+        } else {
+          short + 1
+        },
+      )
+    },
+  )
+  Array.concat(woven(blocks), ys: woven(Array.map(blocks, fn(block) => check_bytes(block, by: by))))
+}
+
+-- The text in UTF-8, its length before it, filled up to the size of the version.
+fn data_bytes(
+  _ text: Array(Int),
+  version: Version,
+) -> Array(Int)
+= {
+  let count = Array.len(text)
+  let number = fn(n: Int, width: Int) => Array.map(first(width), fn(i) => bit(n, at: width - 1 - i))
+  let head = Array.concat(
+    [false, true, false, false],
+    ys: number(
+      count,
+      if version.number < 10 {
+        8
+      } else {
+        16
+      },
+    ),
+  )
+  let bits = Array.concat(Array.concat(head, ys: Array.flat_map(text, fn(byte) => number(byte, 8))), ys: [false, false, false, false])
+  let bytes = Array.map(
+    first(part(Array.len(bits), by: 8)),
+    fn(i) => Array.fold(
+      Array.take(Array.drop(bits, i * 8), 8),
+      init: 0,
+      step: fn(acc, on) => acc * 2 + (if on {
+        1
+      } else {
+        0
+      }),
+    ),
+  )
+  let missing = version.data - Array.len(bytes)
+  Array.concat(
+    bytes,
+    ys: Array.map(
+      first(missing),
+      fn(i) => if Int.rem_euclid(lhs: i, rhs: 2) == 0 {
+        236
+      } else {
+        17
+      },
+    ),
+  )
+}
+
+-- The squares ---------------------------------------------------------------------------------------------------------
+-- A square with a ring around it, as in the corners. `far` is the distance from its centre.
+fn ring(
+  _ gap: Int,
+) -> Bool
+= gap != 2 && gap != 4
+
+@commutative
+fn far(
+  _ x: Int,
+  _ y: Int,
+) -> Int
+= Int.max(Int.abs(x), Int.abs(y))
+
+-- The size and version numbers, with their own error correction.
+let formats: Array(Int) = [5769, 5054, 7399, 6608, 1890, 597, 3340, 2107]
+
+let version_marks: Array(Int) = [31892, 34236, 39577, 42195, 48118, 51042, 55367]
+
+-- The colour of a square that does not hold data. None for data.
+fn fixed(
+  x: Int,
+  y: Int,
+  size: Int,
+  version: Version,
+  format: Int,
+) -> Option(Bool)
+= {
+  let last = size - 1
+  -- How far it is from the centre of the big square in its corner. 9 where there is none.
+  let corner = if x < 9 && y < 9 {
+    far(x - 3, y - 3)
+  } else if x > last - 8 && y < 9 {
+    far(x - last + 3, y - 3)
+  } else if x < 9 && y > last - 8 {
+    far(x - 3, y - last + 3)
+  } else {
+    9
+  }
+  if corner <= 4 {
+    Some(ring(corner))
+  } else if x == 8 && y < 9 || y == 8 && x < 9 {
+    if x == 6 || y == 6 {
+      Some(true)
+    } else if x == 8 {
+      Some(
+        bit(
+          format,
+          at: if y < 6 {
+            y
+          } else if y == 7 {
+            6
+          } else {
+            7
+          },
+        ),
+      )
+    } else {
+      Some(
+        bit(
+          format,
+          at: if x == 7 {
+            8
+          } else {
+            14 - x
+          },
+        ),
+      )
+    }
+  } else if y == 8 && x > last - 8 {
+    Some(bit(format, at: last - x))
+  } else if x == 8 && y > last - 8 {
+    Some(
+      if y == last - 7 {
+        true
+      } else {
+        bit(format, at: 14 - last + y)
+      },
+    )
+  } else if version.number >= 7 && (x < 6 && y >= size - 11 && y < size - 8 || y < 6 && x >= size - 11 && x < size - 8) {
+    let along = Int.min(x, y)
+    let across = Int.max(x, y) - size + 11
+    Some(bit(Array.get(version_marks, version.number - 7), at: along * 3 + across))
+  } else {
+    let marks = version.marks
+    let centre = fn(at: Int) => Array.find(marks, fn(m) => Int.abs(at - m) <= 2)
+    match (centre(x), centre(y)) {
+      (Some(cx), Some(cy)) => {
+        let is_corner = cx == 6 && (cy == 6 || cy == last - 6) || cy == 6 && cx == last - 6
+        if is_corner {
+          timing(x: x, y: y)
+        } else {
+          Some(ring(far(x - cx, y - cy) + 1))
+        }
+      },
+      (Some(_), None) | (None, Some(_)) | (None, None) => timing(x: x, y: y),
+    }
+  }
+}
+
+fn timing(
+  x: Int,
+  y: Int,
+) -> Option(Bool)
+= if x == 6 {
+  Some(Int.rem_euclid(lhs: y, rhs: 2) == 0)
+} else if y == 6 {
+  Some(Int.rem_euclid(lhs: x, rhs: 2) == 0)
+} else {
+  None
+}
+
+-- The data runs up and down in columns of two squares, from the right, and skips the dotted column.
+fn data_places(
+  _ free: Array(Bool),
+  size: Int,
+) -> Array(Int)
+= Array.flat_map(
+  first(part(size - 1, by: 2)),
+  fn(pair) => {
+    let left = size - 2 - pair * 2
+    let right = if left <= 5 {
+      left
+    } else {
+      left + 1
+    }
+    Array.flat_map(
+      first(size),
+      fn(step) => {
+        let y = if Int.rem_euclid(lhs: pair, rhs: 2) == 0 {
+          size - 1 - step
+        } else {
+          step
+        }
+        Array.filter([y * size + right, y * size + right - 1], fn(at) => Array.get(free, at))
+      },
+    )
+  },
+)
+
+fn flips(
+  mask: Int,
+  x: Int,
+  y: Int,
+) -> Bool
+= {
+  let left = fn(n: Int, by: Int) => Int.rem_euclid(lhs: n, rhs: Int.max(1, by))
+  match mask {
+    0 => left(x + y, 2) == 0,
+    1 => left(y, 2) == 0,
+    2 => left(x, 3) == 0,
+    3 => left(x + y, 3) == 0,
+    4 => left(part(x, by: 3) + part(y, by: 2), 2) == 0,
+    5 => left(x * y, 2) + left(x * y, 3) == 0,
+    6 => left(left(x * y, 2) + left(x * y, 3), 2) == 0,
+    _ => left(left(x + y, 2) + left(x * y, 3), 2) == 0,
+  }
+}
+
+-- How hard a code is to read: long runs, blocks of one colour, what looks like a corner, and too much of one colour.
+fn line_cost(
+  _ line: Array(Bool),
+) -> Int
+= {
+  let end = Array.fold(
+    line,
+    init: (false, 0, 0, 0),
+    step: fn(acc, dark) => {
+      let (before, run, window, sum) = acc
+      let length = if dark == before && run > 0 {
+        run + 1
+      } else {
+        1
+      }
+      let seen = Int.rem_euclid(
+        lhs: window * 2 + (if dark {
+          1
+        } else {
+          0
+        }),
+        rhs: 2048,
+      )
+      let runs = if length == 5 {
+        3
+      } else if length > 5 {
+        1
+      } else {
+        0
+      }
+      let corners = if seen == 1488 || seen == 93 {
+        40
+      } else {
+        0
+      }
+      (dark, length, seen, sum + runs + corners)
+    },
+  )
+  end.3
+}
+
+fn cost(
+  _ squares: Array(Bool),
+  size: Int,
+) -> Int
+= {
+  let at = first(size)
+  let rows = Array.map(at, fn(y) => Array.take(Array.drop(squares, y * size), size))
+  let columns = Array.map(at, fn(x) => Array.map(rows, fn(row) => Array.get(row, x)))
+  let lines = Array.fold(Array.concat(rows, ys: columns), init: 0, step: fn(acc, line) => acc + line_cost(line))
+  let blocks = Array.fold(
+    Array.zip(Array.drop(rows, 1), rows),
+    init: 0,
+    step: fn(acc, pair) => {
+      let (below, above) = pair
+      let same = Array.map(
+        Array.zip(below, above),
+        fn(two) => if two.0 == two.1 {
+          if two.0 {
+            1
+          } else {
+            0
+          }
+        } else {
+          2
+        },
+      )
+      acc + 3 * Array.count_by(Array.zip(Array.drop(same, 1), same), fn(two) => two.0 == two.1 && two.0 != 2)
+    },
+  )
+  let dark = Array.count_by(squares, fn(on) => on)
+  let total = size * size
+  let off = Int.abs(dark * 20 - total * 10)
+  lines + blocks + 10 * Int.max(0, part(off + total - 1, by: Int.max(1, total)) - 1)
+}
+
+-- None for a text that is too long, or that has a sign outside of ASCII.
+pub fn code(
+  _ text: Text,
+) -> Option(Code)
+= {
+  let bytes = Text.scalars(text)
+  let room = fn(v: Version) => v.data - (if v.number < 10 {
+    2
+  } else {
+    3
+  })
+  let version = Array.find(versions, fn(v) => Array.len(bytes) <= room(v))
+  match version {
+    None => None,
+    Some(v) => if Array.any(bytes, fn(c) => c > 127) {
+      None
+    } else {
+      let size = v.number * 4 + 17
+      let cells = first(size * size)
+      let across = fn(at: Int) => Int.rem_euclid(lhs: at, rhs: Int.max(1, size))
+      let down = fn(at: Int) => part(at, by: Int.max(1, size))
+      let free = Array.map(cells, fn(at) => fixed(x: across(at), y: down(at), size: size, version: v, format: 0) == None)
+      let bits = Array.flat_map(all_bytes(data_bytes(bytes, version: v), version: v), fn(byte) => Array.map(first(8), fn(i) => bit(byte, at: 7 - i)))
+      let data = Array.sort_by(Array.map(Array.zip(data_places(free, size: size), first(size * size)), fn(pair) => (pair.0, pair.1)), fn(pair) => pair.0)
+      let lit = Array.map(data, fn(pair) => pair.1 < Array.len(bits) && Array.get(bits, pair.1))
+      let before = Array.fold(
+        free,
+        init: [0],
+        step: fn(acc, is_free) => Array.push(
+          acc,
+          value: Array.get(acc, Array.len(acc) - 1) + (if is_free {
+            1
+          } else {
+            0
+          }),
+        ),
+      )
+      let drawn = fn(mask: Int) => Array.map(
+        cells,
+        fn(at) => {
+          let x = across(at)
+          let y = down(at)
+          if Array.get(free, at) {
+            Array.get(lit, Array.get(before, at)) != flips(mask: mask, x: x, y: y)
+          } else {
+            fixed(x: x, y: y, size: size, version: v, format: Array.get(formats, mask)) == Some(true)
+          }
+        },
+      )
+      let tried = Array.map(
+        first(8),
+        fn(mask) => {
+          let squares = drawn(mask)
+          (cost(squares, size: size), squares)
+        },
+      )
+      let best = Array.fold(
+        tried,
+        init: Array.get(tried, 0),
+        step: fn(found, one) => if one.0 < found.0 {
+          one
+        } else {
+          found
+        },
+      )
+      Some(Code { size: size, squares: best.1 })
+    },
+  }
+}
+
+-- The squares that a picture in the middle covers, as an odd number. It is 3 / `share` as wide as the code with its margin.
+pub fn hole_for(
+  _ qr: Code,
+  margin: Int,
+  share: Int,
+) -> Int
+  requires share > 0
+= {
+  let covered = Int.div_euclid(lhs: (qr.size + margin * 2) * 3 + share - 1, rhs: share)
+  covered - Int.rem_euclid(lhs: covered, rhs: 2) + 1
+}
+
+-- The dark squares as one path, with a margin of `margin` squares. Squares beside each other in a row are one bar.
+-- Those under a picture of `hole` squares in the middle are left out.
+pub fn outline(
+  _ qr: Code,
+  margin: Int,
+  hole: Int,
+) -> Text
+= {
+  let from = part(qr.size - hole, by: 2)
+  let is_bare = fn(x: Int, y: Int) => x >= from && x < qr.size - from && y >= from && y < qr.size - from
+  let marks = Array.fold(
+    Array.zip(first(qr.size * qr.size), qr.squares),
+    init: (0, ""),
+    step: fn(acc, one) => {
+      let x = Int.rem_euclid(lhs: one.0, rhs: Int.max(1, qr.size))
+      let y = part(one.0, by: Int.max(1, qr.size))
+      let run = if one.1 && !is_bare(x, y) {
+        acc.0 + 1
+      } else {
+        0
+      }
+      let bar = fn(end: Int, length: Int) => "M" ++ Int.to_text(end - length + margin) ++ " " ++ Int.to_text(y + margin) ++ "h" ++ Int.to_text(length) ++ "v1h-" ++ Int.to_text(length) ++ "z"
+      if run > 0 && x == qr.size - 1 {
+        (0, acc.1 ++ bar(x + 1, run))
+      } else if run == 0 && acc.0 > 0 {
+        (0, acc.1 ++ bar(x, acc.0))
+      } else {
+        (run, acc.1)
+      }
+    },
+  )
+  marks.1
+}
+
+test "the size grows with the text" = Option.map(code("https://spliit.app/groups/abc"), f: fn(c) => c.size) == Some(33) && code(Text.join(Array.map(first(200), fn(_i) => "a"), "")) == None

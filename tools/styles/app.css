@@ -138,7 +138,14 @@
   position: absolute;
   z-index: 50;
   top: calc(100% + 4px);
-  right: 0;
+  inset-inline-end: 0;
+}
+/* Under the middle of its button, which is higher than its line. */
+.popup-center {
+  top: calc(100% + 12.5px);
+  inset-inline-end: auto;
+  left: 50%;
+  transform: translateX(-50%);
 }
 @media (width < 40rem) {
   .by-url {

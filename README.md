@@ -4,21 +4,24 @@ A port of [Spliit](https://github.com/spliit-app/spliit), the open-source app fo
 [Taut](https://github.com/arazorda/taut). The goal is an app that looks and works like the original and is faster
 and lighter.
 
-**This is work in progress.** 44 of the original's 48 browser tests pass against it.
+**This is work in progress.** 46 of the original's 48 browser tests pass against it.
 
 | Works | Missing |
 | --- | --- |
-| Create and edit a group | Install as an app, offline page |
-| Add, edit, repeat, search and delete expenses | Share, language and theme menus |
-| Other currencies, for expenses and for repayments | Deleting a group |
-| All four ways to split | Saving the default splitting options |
+| Create and edit a group | Deleting a group |
+| Add, edit, repeat, search and delete expenses | Saving the default splitting options |
+| Other currencies, for expenses and for repayments | Scanning a QR code to add a group |
+| All four ways to split | |
 | Balances and repayments, "mark as paid" | |
+| Install as an app, read opened groups offline | |
 | Statistics | |
+| The original's 28 languages, light and dark theme | |
+| Sharing a group by link or QR code | |
 | Recent, starred and archived groups | |
 | Activity, information, JSON and CSV export | |
 
-Three of the four tests that do not pass need the offline page. The fourth waits for the address of the original's own
-API; `e2e/list.spec.ts` tests the same behaviour here. Exchange rates come from
+The two tests that do not pass look for the addresses of Next.js files and of the original's own API. `e2e/offline.spec.ts`
+and `e2e/list.spec.ts` test the same behaviour here. Exchange rates come from
 [Frankfurter](https://frankfurter.dev), as in the original, and the browser asks for them.
 
 ## Run it
@@ -42,6 +45,8 @@ tautc test                                         # the calculations
 npx playwright test -c e2e/playwright.config.ts    # the browser, against E2E_BASE_URL and DATABASE_URL
 ```
 
+The browser tests read the QR code with `zbarimg` (`apt install zbar-tools`).
+
 The original's own tests also run against this app: start it, then run Playwright in a copy of the original with
 `E2E_BASE_URL` set to this app.
 
@@ -49,7 +54,8 @@ The original's own tests also run against this app: start it, then run Playwrigh
 
 - `src/Spliit/`: the app. `Server.tt` and `Store.tt` run on the server, `Machine.tt` is the state of the page, and
   `Split.tt`, `Money.tt`, `Rate.tt`, `Stats.tt`, `Day.tt`, `Draft.tt` and `Group.tt` hold the calculations.
-- `tools/generate.ts` writes `Words.tt`, `Icon.tt`, `Category.tt` and `CurrencyList.tt` from a copy of the original.
+- `tools/generate.ts` writes `Words.tt`, `Languages.tt`, `Tongue.tt`, `Icon.tt`, `Category.tt` and `CurrencyList.tt`
+  from a copy of the original.
 - `tools/styles/`: the original's Tailwind styles.
 
 ## License

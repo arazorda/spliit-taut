@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 const from = process.argv[2] ?? "../spliit-upstream";
 const read = (path: string) => readFileSync(join(from, path), "utf8");
-const made = (name: string) => `-- Made by tools/generate.ts from the original. Do not edit.\nmodule Spliit.${name}\nrealm shared\n`;
+const made = (name: string, realm = "shared") => `-- Made by tools/generate.ts from the original. Do not edit.\nmodule Spliit.${name}\nrealm ${realm}\n`;
 const text = (s: string) => `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n")}"`;
 const write = (name: string, body: string) => {
   const path = `src/Spliit/${name}.tt`;
@@ -46,6 +46,61 @@ const english = JSON.parse(read("messages/en-US.json")) as { [key: string]: Node
 for (const unused of ["Pwa", "Currencies"]) void unused;
 shape(english, []);
 write("Words", `${made("Words")}\n${structs.join("\n\n")}\n\npub let english: Words = ${value(english, [])}\n`);
+
+// --- Languages ---------------------------------------------------------------------------------------------------
+
+const listed = /localeLabels = \{([\s\S]*?)\}/.exec(read("src/i18n/request.ts"))![1];
+const languages = [...listed.matchAll(/^\s*'?([\w-]+)'?: '([^']+)',/gm)].map((m) => ({ code: m[1], name: m[2] }));
+const currencyData = JSON.parse(read("src/lib/currency-data.json")) as Record<string, Record<string, { code: string; name: string; symbol: string; decimal_digits: number }>>;
+// A choice by number or word, such as `{count, plural, one {…} other {…}}`. Lithuanian has some whose keywords are translated too.
+const isBroken = (message: string) => /\{\s*[^{},]+,(?!\s*(plural|select|selectordinal|number|date|time)\b)[^{},]+,/.test(message);
+// A text that has no translation, or a broken one, stays English.
+const merged = (base: Node, over: Node | undefined): Node =>
+  typeof base === "string" ? (typeof over === "string" && !isBroken(over) ? over : base) : Object.fromEntries(Object.entries(base).map(([key, child]) => [key, merged(child, typeof over === "object" ? over[key] : undefined)]));
+const weekStart = (code: string) => (new Intl.Locale(code) as unknown as { getWeekInfo(): { firstDay: number } }).getWeekInfo().firstDay % 7;
+const pack = (code: string) => {
+  const inside = value(merged(english, JSON.parse(read(`messages/${code}.json`))), []).replace(/(^|[ (:])([A-Z]\w*) \{/g, "$1Spliit.Words.$2 {");
+  return `Spliit.Tongue.Tongue { code: ${text(code)}, week_start: ${weekStart(code)}, currencies: [${Object.values(currencyData[code]).map((c) => text(c.name)).join(", ")}], words: ${inside} }`;
+};
+write(
+  "Tongue",
+  `${made("Tongue")}
+import Spliit.Words
+
+-- A language: its texts, and the tag for dates, numbers and amounts.
+pub struct Tongue {
+  code: Text,
+  -- 0 is Sunday.
+  week_start: Int,
+  -- The names of \`Spliit.CurrencyList.all\`, in that order. Empty in English.
+  currencies: Array(Text),
+  words: Spliit.Words.Words,
+}
+
+pub let english: Tongue = Tongue { code: "en-US", week_start: 0, currencies: [], words: Spliit.Words.english }
+
+-- The codes, each with its own name for itself.
+pub let all: Array((Text, Text)) = [
+${languages.map((l) => `  (${text(l.code)}, ${text(l.name)}),`).join("\n")}
+]
+`,
+);
+write(
+  "Languages",
+  `${made("Languages", "server")}
+import Spliit.Tongue
+import Spliit.Words
+
+${languages.filter((l) => l.code !== "en-US").map((l) => `let ${field(l.code)}: Spliit.Tongue.Tongue = ${pack(l.code)}`).join("\n\n")}
+
+-- None for English, which the browser has already, and for a code that is not in the list.
+pub fn tongue(_ code: Text) -> Option(Spliit.Tongue.Tongue)
+= match code {
+${languages.filter((l) => l.code !== "en-US").map((l) => `  ${text(l.code)} => Some(${field(l.code)}),`).join("\n")}
+  _ => None,
+}
+`,
+);
 
 // --- Categories --------------------------------------------------------------------------------------------------
 
@@ -178,7 +233,7 @@ pub view icon(of: Icon, look: ClassList) -> View(Never) content { Phrasing, Embe
 
 // --- Currencies --------------------------------------------------------------------------------------------------
 
-const currencies = Object.values(JSON.parse(read("src/lib/currency-data.json"))["en-US"]) as { code: string; name: string; symbol: string; decimal_digits: number }[];
+const currencies = Object.values(currencyData["en-US"]);
 write(
   "CurrencyList",
   `${made("CurrencyList")}

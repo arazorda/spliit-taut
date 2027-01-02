@@ -18,11 +18,11 @@ import Spliit.Ui
 pub view app(
   state: Spliit.Machine.State,
 ) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Sectioning, Heading, Interactive, Form, Label, Embedded } = {
-  Spliit.Shell.top()
+  Spliit.Shell.top(state: state)
   div(class: "pt-16 flex-1 flex flex-col") {
     match state.route {
       Spliit.Routes.Route.Home | Spliit.Routes.Route.Missing(_) => {
-        Spliit.Shell.home()
+        Spliit.Shell.home(t: state.tongue)
       },
       Spliit.Routes.Route.Groups => {
         main(class: "flex-1 max-w-screen-md w-full mx-auto px-4 py-6 flex flex-col gap-6") {
@@ -36,7 +36,7 @@ pub view app(
       },
       Spliit.Routes.Route.Group { id, .. } | Spliit.Routes.Route.CreateExpense { id, .. } | Spliit.Routes.Route.EditExpense { id, .. } => {
         main(class: "flex-1 max-w-screen-md w-full mx-auto px-4 py-6 flex flex-col gap-6") {
-          Spliit.GroupPage.heading(id: id, name: Option.map(Spliit.Machine.page_of(state), f: fn(p) => p.group.name), route: state.route)
+          Spliit.GroupPage.heading(state: state, id: id, name: Option.map(Spliit.Machine.page_of(state), f: fn(p) => p.group.name))
           match Spliit.Machine.page_of(state) {
             Some(shown) => {
               inside(state: state, page: shown)
@@ -47,7 +47,7 @@ pub view app(
       },
     }
   }
-  Spliit.Shell.bottom()
+  Spliit.Shell.bottom(t: state.tongue)
 }
 
 view inside(
@@ -67,10 +67,10 @@ view inside(
           }
         },
         Spliit.Routes.Tab.Balances => {
-          Spliit.GroupPage.balance_cards(page: page)
+          Spliit.GroupPage.balance_cards(t: state.tongue, page: page)
         },
         Spliit.Routes.Tab.Information => {
-          Spliit.GroupPage.information_card(group: page.group)
+          Spliit.GroupPage.information_card(t: state.tongue, group: page.group)
         },
         Spliit.Routes.Tab.Activity => {
           Spliit.Activity.card(state: state, group: page.group)

@@ -7,13 +7,16 @@ import Core.Option
 import Core.Text
 import Core.Time
 import Spliit.Api
+import Spliit.Browser
 import Spliit.Group
 import Spliit.Id
 import Spliit.Machine
 import Spliit.Rate
 import Spliit.Routes
 import Spliit.Stats
+import Spliit.Tongue
 import Spliit.View
+import Std.Clipboard
 import Std.Clock
 import Std.Host.Client
 import Std.Host.ClientHttp
@@ -190,7 +193,36 @@ fn perform(
   Spliit.Machine.Cmd.ReadClock => {
     let zone = TautIntl.Browser.time_zone()
     let now = with_layer(Std.Host.Client.LiveClock, fn() => Core.Time.instant_to_ms(t: Std.Clock.Clock.now()))
-    Spliit.Machine.ServerMsg.ClockRead { zone: zone, today: TautIntl.Show.day_at(zone: zone, at: now) }
+    Spliit.Browser.listen_for_keys()
+    Spliit.Machine.ServerMsg.ClockRead { zone: zone, today: TautIntl.Show.day_at(zone: zone, at: now), origin: Spliit.Browser.origin(), can_share: Spliit.Browser.can_share() }
+  },
+  Spliit.Machine.Cmd.Speak(code) => {
+    Spliit.Browser.keep_language(code)
+    try {
+      Spliit.Machine.ServerMsg.Spoken(Option.with_default(Spliit.Api.language(code: code).await?, default: Spliit.Tongue.english))
+    } catch {
+      Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => Spliit.Machine.ServerMsg.Nothing,
+    }
+  },
+  Spliit.Machine.Cmd.SetTheme(name) => {
+    Spliit.Browser.set_theme(name)
+    Spliit.Machine.ServerMsg.Nothing
+  },
+  Spliit.Machine.Cmd.Copy(text) => match Std.Clipboard.write_text(value: text).await {
+    Ok(_done) => Spliit.Machine.ServerMsg.CopyShown(true),
+    Fail(_why) => Spliit.Machine.ServerMsg.Nothing,
+  },
+  Spliit.Machine.Cmd.ForgetCopy => {
+    Scope.sleep(1000).await
+    Spliit.Machine.ServerMsg.CopyShown(false)
+  },
+  Spliit.Machine.Cmd.SendLink { name, url } => {
+    Spliit.Browser.share(text: "Join my group " ++ name ++ " on Spliit", url: url)
+    Spliit.Machine.ServerMsg.Nothing
+  },
+  Spliit.Machine.Cmd.SaveCode(name) => {
+    Spliit.Browser.save_code(name: name)
+    Spliit.Machine.ServerMsg.Nothing
   },
   Spliit.Machine.Cmd.FindGroup(url) => {
     let id = id_in(url)
@@ -356,5 +388,5 @@ pub export app Site {
   perform: perform,
   subscriptions: sources,
   on_defect: on_defect,
-  route: Std.Ui.Route.app_route(codec: Std.Ui.Router.RouteCodec { parse: fn(url) => Spliit.Routes.parse(url: url), print: fn(route: Spliit.Routes.Route) => Spliit.Routes.print(route: route) }, current: fn(state: Spliit.Machine.State) => state.route, go: fn(route) => Spliit.Machine.UiMsg.Go(route), title: fn(state: Spliit.Machine.State) => Spliit.Machine.title_of(state)),
+  route: Std.Ui.Route.app_route(codec: Std.Ui.Router.RouteCodec { parse: fn(url) => Spliit.Routes.parse(url: url), print: fn(route: Spliit.Routes.Route) => Spliit.Routes.print(route: route) }, current: fn(state: Spliit.Machine.State) => state.route, go: fn(route) => Spliit.Machine.UiMsg.Go(route), title: fn(state: Spliit.Machine.State) => Spliit.Machine.title_of(state)) |> Std.Ui.Route.with_language(language: fn(state) => state.tongue.code),
 }

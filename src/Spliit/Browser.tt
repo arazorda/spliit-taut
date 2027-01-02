@@ -1,0 +1,89 @@
+-- What the browser offers and Taut's library does not.
+module Spliit.Browser
+realm client
+
+foreign npm "../runtime/page.mjs" as Page
+
+foreign fn Page.origin() -> Text
+  uses { Host }
+  access read
+  idempotent true
+
+foreign fn Page.canShare() -> Bool
+  uses { Host }
+  access read
+  idempotent true
+
+foreign fn Page.share(
+  text: Text,
+  url: Text,
+) -> Unit
+  uses { Host, Write }
+  access write
+  idempotent true
+
+foreign fn Page.setTheme(
+  name: Text,
+) -> Unit
+  uses { Host, Write }
+  access write
+  idempotent true
+
+foreign fn Page.keepLanguage(
+  code: Text,
+) -> Unit
+  uses { Host, Write }
+  access write
+  idempotent true
+
+foreign fn Page.saveCode(
+  name: Text,
+) -> Unit
+  uses { Host, Write }
+  access write
+  idempotent true
+
+foreign fn Page.listenForKeys() -> Unit
+  uses { Host, Write }
+  access write
+  idempotent true
+
+pub fn origin() -> Text
+  uses { Host }
+= Page.origin()
+
+pub fn can_share() -> Bool
+  uses { Host }
+= Page.canShare()
+
+-- Opens the share window of the device. While it is open, asking again does nothing.
+pub fn share(
+  text: Text,
+  url: Text,
+) -> Unit
+  uses { Host, Write }
+= Page.share(text: text, url: url)
+
+pub fn set_theme(
+  _ name: Text,
+) -> Unit
+  uses { Host, Write }
+= Page.setTheme(name: name)
+
+-- Keeps the language for the next visit.
+pub fn keep_language(
+  _ code: Text,
+) -> Unit
+  uses { Host, Write }
+= Page.keepLanguage(code: code)
+
+-- Saves the QR code on the page as a picture.
+pub fn save_code(
+  name: Text,
+) -> Unit
+  uses { Host, Write }
+= Page.saveCode(name: name)
+
+pub fn listen_for_keys() -> Unit
+  uses { Host, Write }
+= Page.listenForKeys()

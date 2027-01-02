@@ -2,16 +2,46 @@
 module Spliit.Shell
 realm shared
 
+import Core.Array
+import Core.Option
+import Spliit.Tongue
 import Spliit.Icon
 import Spliit.Machine
 import Spliit.Rich
 import Spliit.Ui
 
 view logo() -> View(m) content { Embedded, Phrasing } = {
-  img(src: Url.parse("/logo-small.webp"), class: "m-1 h-[35px] w-auto", alt: Description("Spliit"), width: 101, height: 35)
+  img(src: Url.parse("/logo-small.webp"), class: "m-1 h-[44px] w-[128px]", alt: Description("Spliit"), width: 128, height: 44)
 }
 
-pub view top() -> View(m) content { Flow, Phrasing, Sectioning, Heading, Interactive, Embedded } = {
+fn own_name(
+  _ t: Spliit.Tongue.Tongue,
+) -> Text
+= Option.with_default(Option.map(Array.find(Spliit.Tongue.all, fn(one) => one.0 == t.code), f: fn(one) => one.1), default: t.code)
+
+view languages() -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive } = {
+  div(role: "menu") {
+    for one in Spliit.Tongue.all key one.0 {
+      button(kind: Button, role: "menuitem", lang: one.0, class: Spliit.Ui.menu_item, on_click: Spliit.Machine.UiMsg.TongueChosen(one.0)) {
+        text(one.1)
+      }
+    }
+  }
+}
+
+view themes() -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive } = {
+  div(role: "menu") {
+    for one in [("light", "Light"), ("dark", "Dark"), ("system", "System")] key one.0 {
+      button(kind: Button, role: "menuitem", class: Spliit.Ui.menu_item, on_click: Spliit.Machine.UiMsg.ThemeChosen(one.0)) {
+        text(one.1)
+      }
+    }
+  }
+}
+
+pub view top(
+  state: Spliit.Machine.State,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Sectioning, Heading, Interactive, Form, Label, Embedded } = {
   header(class: "fixed top-0 left-0 right-0 h-16 flex justify-between bg-white dark:bg-gray-950 bg-opacity-50 dark:bg-opacity-50 p-2 border-b backdrop-blur-sm z-50") {
     a(class: "flex items-center gap-2 hover:scale-105 transition-transform", href: Url.parse("/")) {
       logo()
@@ -20,23 +50,29 @@ pub view top() -> View(m) content { Flow, Phrasing, Sectioning, Heading, Interac
       ul(class: "flex items-center text-sm") {
         li() {
           a(class: "inline-flex items-center justify-center whitespace-nowrap text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 hover:bg-accent hover:text-accent-foreground h-9 rounded-md px-3 -my-3 text-primary", href: Url.parse("/groups")) {
-            text(Spliit.Machine.t.header.groups)
+            text(state.tongue.words.header.groups)
           }
         }
-        li() {
-          button(kind: Button, class: "inline-flex items-center justify-center whitespace-nowrap text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 hover:bg-accent hover:text-accent-foreground h-9 rounded-md px-3 -my-3 text-primary", aria_haspopup: "menu") {
+        li(class: "relative") {
+          button(kind: Button, class: "inline-flex items-center justify-center whitespace-nowrap text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 hover:bg-accent hover:text-accent-foreground h-9 rounded-md px-3 -my-3 text-primary", aria_haspopup: "menu", on_click: Spliit.Machine.UiMsg.MenuOpened("language")) {
             span() {
-              "English"
+              text(own_name(state.tongue))
             }
           }
+          if state.menu == "language" {
+            Spliit.Ui.popup(look: ClassList.of("popup-center min-w-[8rem] p-1 max-h-[80vh] overflow-y-scroll whitespace-nowrap"), body: languages())
+          }
         }
-        li() {
-          button(kind: Button, class: "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 hover:bg-accent hover:text-accent-foreground h-10 w-10 text-primary", aria_haspopup: "menu") {
+        li(class: "relative") {
+          button(kind: Button, class: "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 hover:bg-accent hover:text-accent-foreground h-10 w-10 text-primary", aria_haspopup: "menu", on_click: Spliit.Machine.UiMsg.MenuOpened("theme")) {
             Spliit.Icon.icon(of: Spliit.Icon.Icon.SunIcon, look: ClassList.of("h-[1.2rem] w-[1.2rem] rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0"))
             Spliit.Icon.icon(of: Spliit.Icon.Icon.MoonIcon, look: ClassList.of("absolute h-[1.2rem] w-[1.2rem] rotate-90 scale-0 transition-all dark:rotate-0 dark:scale-100"))
             span(class: "sr-only") {
               "Toggle theme"
             }
+          }
+          if state.menu == "theme" {
+            Spliit.Ui.popup(look: ClassList.of("min-w-[8rem] p-1 overflow-y-scroll"), body: themes())
           }
         }
       }
@@ -44,7 +80,9 @@ pub view top() -> View(m) content { Flow, Phrasing, Sectioning, Heading, Interac
   }
 }
 
-pub view bottom() -> View(m) content { Flow, Phrasing, Sectioning, Interactive, Embedded } = {
+pub view bottom(
+  t: Spliit.Tongue.Tongue,
+) -> View(m) content { Flow, Phrasing, Sectioning, Interactive, Embedded } = {
   footer(class: "sm:p-8 md:p-16 sm:mt-16 sm:text-sm md:text-base md:mt-32 bg-slate-50 dark:bg-card border-t p-6 mt-8 flex flex-col sm:flex-row sm:justify-between gap-4 text-xs [&_a]:underline") {
     div(class: "flex flex-col space-y-2") {
       div(class: "sm:text-lg font-semibold text-base flex space-x-2 items-center") {
@@ -54,10 +92,10 @@ pub view bottom() -> View(m) content { Flow, Phrasing, Sectioning, Interactive, 
       }
       div(class: "flex flex-col space-y a--no-underline-text-white") {
         span() {
-          text(Spliit.Machine.t.footer.made_in)
+          text(t.words.footer.made_in)
         }
         span() {
-          for piece in Spliit.Rich.pieces(Spliit.Machine.t.footer.built_by) key piece.at {
+          for piece in Spliit.Rich.pieces(t.words.footer.built_by) key piece.at {
             match piece.tag {
               "author" => {
                 a(href: Url.parse("https://scastiel.dev"), target: "_blank", rel: "noopener") {
@@ -80,23 +118,25 @@ pub view bottom() -> View(m) content { Flow, Phrasing, Sectioning, Interactive, 
   }
 }
 
-pub view home() -> View(m) content { Flow, Phrasing, Sectioning, Heading, Interactive, Embedded } = {
+pub view home(
+  t: Spliit.Tongue.Tongue,
+) -> View(m) content { Flow, Phrasing, Sectioning, Heading, Interactive, Embedded } = {
   main() {
     section(class: "py-16 md:py-24 lg:py-32") {
       div(class: "container flex max-w-screen-md flex-col items-center gap-4 text-center") {
         h1(class: "!leading-none font-bold text-2xl sm:text-3xl md:text-4xl lg:text-5xl landing-header py-2") {
-          Spliit.Ui.strong_text(template: Spliit.Machine.t.homepage.title)
+          Spliit.Ui.strong_text(template: t.words.homepage.title)
         }
         p(class: "max-w-[42rem] leading-normal text-muted-foreground sm:text-xl sm:leading-8") {
-          Spliit.Ui.strong_text(template: Spliit.Machine.t.homepage.description)
+          Spliit.Ui.strong_text(template: t.words.homepage.description)
         }
         div(class: "flex gap-2") {
           a(class: Spliit.Ui.primary, href: Url.parse("/groups")) {
-            text(Spliit.Machine.t.homepage.button.groups)
+            text(t.words.homepage.button.groups)
           }
           a(class: Spliit.Ui.secondary, href: Url.parse("https://github.com/spliit-app/spliit")) {
             Spliit.Icon.icon(of: Spliit.Icon.Icon.GitHubLogoIcon, look: ClassList.of("w-4 h-4 mr-2"))
-            text(Spliit.Machine.t.homepage.button.github)
+            text(t.words.homepage.button.github)
           }
         }
       }

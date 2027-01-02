@@ -6,6 +6,7 @@ import Core.Array
 import Core.Int
 import Core.Option
 import Core.Text
+import Spliit.Tongue
 import Spliit.Day
 import Spliit.Group
 import Spliit.GroupPage
@@ -21,20 +22,20 @@ pub view list(
   div(class: "flex flex-col sm:flex-row sm:items-center justify-between gap-2") {
     h1(class: "font-bold text-2xl flex-1") {
       a(href: Spliit.GroupPage.to(Spliit.Routes.Route.Groups)) {
-        text(Spliit.Machine.t.groups.my_groups)
+        text(state.tongue.words.groups.my_groups)
       }
     }
     div(class: "flex gap-2") {
       div(class: "relative") {
         button(kind: Button, class: Spliit.Ui.secondary, aria_haspopup: "dialog", on_click: Spliit.Machine.UiMsg.MenuOpened("url")) {
-          text(Spliit.Machine.t.groups.add_by_url.button)
+          text(state.tongue.words.groups.add_by_url.button)
         }
         if state.menu == "url" {
           Spliit.Ui.popup(look: ClassList.of("w-72 p-4 by-url"), body: by_url(state: state))
         }
       }
       a(class: Spliit.Ui.primary, href: Spliit.GroupPage.to(Spliit.Routes.Route.CreateGroup)) {
-        text(Spliit.Machine.t.groups.create)
+        text(state.tongue.words.groups.create)
       }
     }
   }
@@ -42,23 +43,23 @@ pub view list(
     match state.shelf {
       Some(shelf) => {
         if Array.len(shelf.recent) == 0 {
-          nothing()
+          nothing(t: state.tongue)
         } else if state.has_failed && state.cards == None {
           div(class: "text-sm space-y-2") {
             p() {
-              text(Spliit.Machine.t.groups.load_error)
+              text(state.tongue.words.groups.load_error)
             }
             button(kind: Button, class: Spliit.Ui.secondary, on_click: Spliit.Machine.UiMsg.CardsRetried) {
-              text(Spliit.Machine.t.groups.retry)
+              text(state.tongue.words.groups.retry)
             }
           }
         } else {
           if Array.any(shelf.users, fn(u) => u.participant != "") {
-            total_card(cards: state.cards)
+            total_card(t: state.tongue, cards: state.cards)
           }
-          section_of(state: state, shelf: shelf, title: Spliit.Machine.t.groups.starred, groups: Array.filter(shelf.recent, fn(g) => Array.contains(shelf.starred, g.id)), is_dim: false)
-          section_of(state: state, shelf: shelf, title: Spliit.Machine.t.groups.recent, groups: Array.filter(shelf.recent, fn(g) => !Array.contains(shelf.starred, g.id) && !Array.contains(shelf.archived, g.id)), is_dim: false)
-          section_of(state: state, shelf: shelf, title: Spliit.Machine.t.groups.archived, groups: Array.filter(shelf.recent, fn(g) => !Array.contains(shelf.starred, g.id) && Array.contains(shelf.archived, g.id)), is_dim: true)
+          section_of(state: state, shelf: shelf, title: state.tongue.words.groups.starred, groups: Array.filter(shelf.recent, fn(g) => Array.contains(shelf.starred, g.id)), is_dim: false)
+          section_of(state: state, shelf: shelf, title: state.tongue.words.groups.recent, groups: Array.filter(shelf.recent, fn(g) => !Array.contains(shelf.starred, g.id) && !Array.contains(shelf.archived, g.id)), is_dim: false)
+          section_of(state: state, shelf: shelf, title: state.tongue.words.groups.archived, groups: Array.filter(shelf.recent, fn(g) => !Array.contains(shelf.starred, g.id) && Array.contains(shelf.archived, g.id)), is_dim: true)
         }
       },
       None => {},
@@ -66,16 +67,18 @@ pub view list(
   }
 }
 
-view nothing() -> View(m) content { Flow, Phrasing, Interactive } = {
+view nothing(
+  t: Spliit.Tongue.Tongue,
+) -> View(m) content { Flow, Phrasing, Interactive } = {
   div(class: "text-sm space-y-2") {
     p() {
-      text(Spliit.Machine.t.groups.no_recent.description)
+      text(t.words.groups.no_recent.description)
     }
     p() {
       a(class: ClassList.join(Spliit.Ui.link_look, ClassList.of("-m-4")), href: Spliit.GroupPage.to(Spliit.Routes.Route.CreateGroup)) {
-        text(Spliit.Machine.t.groups.no_recent.create)
+        text(t.words.groups.no_recent.create)
       }
-      text(" " ++ Spliit.Machine.t.groups.no_recent.or_ask)
+      text(" " ++ t.words.groups.no_recent.or_ask)
     }
   }
 }
@@ -85,14 +88,14 @@ view by_url(
 ) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Form, Embedded } = {
   div(class: "flex flex-col gap-3 text-sm") {
     h3(class: "font-bold text-base") {
-      text(Spliit.Machine.t.groups.add_by_url.title)
+      text(state.tongue.words.groups.add_by_url.title)
     }
     p() {
-      text(Spliit.Machine.t.groups.add_by_url.description)
+      text(state.tongue.words.groups.add_by_url.description)
     }
     form(class: "flex gap-2 flex-wrap", on_submit: Spliit.Machine.UiMsg.UrlSent) {
       input(kind: "url", required: true, autofocus: true, aria_label: "URL", placeholder: "https://spliit.app/...", class: ClassList.join(Spliit.Ui.field_look, ClassList.of("flex-1 min-w-[200px]")), value: state.url, disabled: state.is_busy, on_input: Spliit.Machine.UiMsg.UrlTyped)
-      button(kind: Submit, disabled: state.is_busy, aria_label: Spliit.Machine.t.groups.add_by_url.button, class: "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 w-10 flex-shrink-0") {
+      button(kind: Submit, disabled: state.is_busy, aria_label: state.tongue.words.groups.add_by_url.button, class: "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 w-10 flex-shrink-0") {
         if state.is_busy {
           Spliit.Icon.icon(of: Spliit.Icon.Icon.Loader2, look: ClassList.of("w-4 h-4 animate-spin"))
         } else {
@@ -102,7 +105,7 @@ view by_url(
     }
     if state.is_url_wrong {
       p(class: "text-destructive", role: "alert") {
-        text(Spliit.Machine.t.groups.add_by_url.error_)
+        text(state.tongue.words.groups.add_by_url.error_)
       }
     }
   }
@@ -145,10 +148,11 @@ fn sample(
 test "a sum for each currency" = Array.map(totals([sample(id: "a", code: "USD", net: Some(500)), sample(id: "b", code: "EUR", net: Some(-100)), sample(id: "c", code: "USD", net: Some(-200)), sample(id: "d", code: "", net: None)]), fn(x) => x.amount) == [300, -100]
 
 view total_card(
+  t: Spliit.Tongue.Tongue,
   cards: Option(Array(Spliit.Group.Card)),
 ) -> View(m) content { Flow, Phrasing, Heading } = {
   div(class: "rounded-lg border bg-card text-card-foreground shadow-sm mb-4") {
-    Spliit.Ui.card_head(title: Spliit.Machine.t.groups.global_balance.title, about: Spliit.Machine.t.groups.global_balance.description)
+    Spliit.Ui.card_head(title: t.words.groups.global_balance.title, about: t.words.groups.global_balance.description)
     div(class: "p-6 pt-0") {
       match cards {
         None => {
@@ -157,7 +161,7 @@ view total_card(
         Some(known) => {
           if Array.all(totals(known), fn(x) => x.amount == 0) {
             p(class: "text-muted-foreground text-sm") {
-              text(Spliit.Machine.t.groups.global_balance.settled_up)
+              text(t.words.groups.global_balance.settled_up)
             }
           } else {
             ul(class: "flex flex-col gap-1") {
@@ -165,9 +169,9 @@ view total_card(
                 li(class: "flex justify-between items-baseline gap-2 text-sm") {
                   span(class: "text-muted-foreground") {
                     if total.amount > 0 {
-                      text(Spliit.Machine.t.groups.global_balance.owed_to_you)
+                      text(t.words.groups.global_balance.owed_to_you)
                     } else {
-                      text(Spliit.Machine.t.groups.global_balance.you_owe)
+                      text(t.words.groups.global_balance.you_owe)
                     }
                   }
                   span(
@@ -177,7 +181,7 @@ view total_card(
                       "font-semibold tabular-nums text-red-600"
                     },
                   ) {
-                    text(Spliit.Money.show(Int.abs(total.amount), currency: total.currency, locale: Spliit.Machine.locale))
+                    text(Spliit.Money.show(Int.abs(total.amount), currency: total.currency, locale: t.code))
                   }
                 }
               }
@@ -238,7 +242,7 @@ view group_card(
             button(
               kind: Button,
               class: ClassList.join(small, ClassList.of("-my-3 -ml-3 -mr-1.5")),
-              aria_label: Spliit.Machine.t.groups.starred,
+              aria_label: state.tongue.words.groups.starred,
               aria_pressed: if Array.contains(shelf.starred, group.id) {
                 "true"
               } else {
@@ -260,7 +264,7 @@ view group_card(
         div(class: "text-muted-foreground font-normal text-xs") {
           match card_of(state, id: group.id) {
             Some(known) => {
-              card_details(card: known, zone: state.zone)
+              card_details(t: state.tongue, card: known, zone: state.zone)
             },
             None => {
               div(class: "flex justify-between") {
@@ -273,7 +277,7 @@ view group_card(
       }
     }
     if state.menu == "group " ++ group.id {
-      Spliit.Ui.popup(look: ClassList.of("min-w-[8rem] p-1"), body: group_menu(shelf: shelf, id: group.id))
+      Spliit.Ui.popup(look: ClassList.of("min-w-[8rem] p-1"), body: group_menu(t: state.tongue, shelf: shelf, id: group.id))
     }
   }
 }
@@ -288,6 +292,7 @@ fn card_of(
 }
 
 view card_details(
+  t: Spliit.Tongue.Tongue,
   card: Spliit.Group.Card,
   zone: Text,
 ) -> View(m) content { Flow, Phrasing, Embedded } = {
@@ -301,25 +306,26 @@ view card_details(
     div(class: "flex items-center") {
       Spliit.Icon.icon(of: Spliit.Icon.Icon.Calendar, look: ClassList.of("w-3 h-3 inline mx-1"))
       span() {
-        text(Spliit.Day.show_moment(card.created, zone: zone, locale: Spliit.Machine.locale))
+        text(Spliit.Day.show_moment(card.created, zone: zone, locale: t.code))
       }
     }
   }
 }
 
 view group_menu(
+  t: Spliit.Tongue.Tongue,
   shelf: Spliit.Machine.Shelf,
   id: Text,
 ) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive } = {
   div(role: "menu") {
     button(kind: Button, role: "menuitem", class: ClassList.join(Spliit.Ui.menu_item, ClassList.of("text-destructive")), on_click: Spliit.Machine.UiMsg.Forgotten(id)) {
-      text(Spliit.Machine.t.groups.remove_recent)
+      text(t.words.groups.remove_recent)
     }
     button(kind: Button, role: "menuitem", class: Spliit.Ui.menu_item, on_click: Spliit.Machine.UiMsg.Archived(id)) {
       if Array.contains(shelf.archived, id) {
-        text(Spliit.Machine.t.groups.unarchive)
+        text(t.words.groups.unarchive)
       } else {
-        text(Spliit.Machine.t.groups.archive)
+        text(t.words.groups.archive)
       }
     }
   }

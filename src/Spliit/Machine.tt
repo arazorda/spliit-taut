@@ -5,6 +5,7 @@ import Core.Array
 import Core.Int
 import Core.Option
 import Core.Text
+import Spliit.Tongue
 import Spliit.Day
 import Spliit.Draft
 import Spliit.Group
@@ -19,6 +20,8 @@ import TautIntl.Show
 -- What the server puts into the page for the app to start from.
 pub struct Start {
   route: Spliit.Routes.Route,
+  -- None is English, which every browser has already.
+  tongue: Option(Spliit.Tongue.Tongue),
   today: Spliit.Day.Day,
   page: Option(Spliit.Group.Page),
   log: Option(Spliit.Group.Log),
@@ -91,6 +94,7 @@ pub struct Found {
 pub type Dialog =
   | DeleteExpense
   | WhoAreYou
+  | ScanMe
   | Picked(Spliit.Stats.Pick)
 
 pub struct Recent {
@@ -108,6 +112,7 @@ pub struct Shelf {
 
 pub struct State {
   route: Spliit.Routes.Route,
+  tongue: Spliit.Tongue.Tongue,
   today: Spliit.Day.Day,
   content: Content,
   -- Set while the page on the screen may be old.
@@ -134,6 +139,11 @@ pub struct State {
   items: Option(Array(Spliit.Stats.Item)),
   -- The time zone of the browser, or "" until it is known.
   zone: Text,
+  -- Where this site is, such as "https://spliit.app", or "" until it is known.
+  origin: Text,
+  can_share: Bool,
+  -- Set for a moment after the address of the group was copied.
+  is_copied: Bool,
   round: Int,
   -- The participant who uses this browser: an id, "None", or "" when nobody has said.
   active: Text,
@@ -184,6 +194,12 @@ pub type UiMsg =
   | WhoPicked(Text)
   | WhoSent
   | MenuOpened(Text)
+  | TongueChosen(Text)
+  | ThemeChosen(Text)
+  | LinkCopied
+  | LinkSent
+  | CodeOpened
+  | CodeSaved
   | Starred(Text)
   | Archived(Text)
   | Forgotten(Text)
@@ -217,7 +233,9 @@ pub type ServerMsg =
   | FiguresLoaded { id: Text, figures: Spliit.Stats.Figures }
   | ItemsLoaded { id: Text, pick: Spliit.Stats.Pick, items: Array(Spliit.Stats.Item) }
   | RateLoaded(Quote)
-  | ClockRead { zone: Text, today: Text }
+  | ClockRead { zone: Text, today: Text, origin: Text, can_share: Bool }
+  | Spoken(Spliit.Tongue.Tongue)
+  | CopyShown(Bool)
   | UrlFound(Option(Recent))
   | Nothing
 
@@ -234,14 +252,18 @@ pub type Cmd =
   | ReadShelf
   | WriteShelf(Shelf)
   | ReadClock
+  | Speak(Text)
+  | SetTheme(Text)
+  | Copy(Text)
+  | ForgetCopy
+  | SendLink { name: Text, url: Text }
+  | SaveCode(Text)
   | FindGroup(Text)
 
-pub let t: Spliit.Words.Words = Spliit.Words.english
-
-pub let locale: Text = "en-US"
-
-fn new_group() -> GroupDraft
-= GroupDraft { group: "", name: "", currency_code: "USD", symbol: "$", information: "", participants: [Entry { key: 0, id: "", name: t.group_form.participants.john }, Entry { key: 1, id: "", name: t.group_form.participants.jane }, Entry { key: 2, id: "", name: t.group_form.participants.jack }], next_key: 3, active: "", is_checked: false }
+fn new_group(
+  t: Spliit.Tongue.Tongue,
+) -> GroupDraft
+= GroupDraft { group: "", name: "", currency_code: "USD", symbol: "$", information: "", participants: [Entry { key: 0, id: "", name: t.words.group_form.participants.john }, Entry { key: 1, id: "", name: t.words.group_form.participants.jane }, Entry { key: 2, id: "", name: t.words.group_form.participants.jack }], next_key: 3, active: "", is_checked: false }
 
 pub fn page_of(
   _ state: State,
@@ -288,6 +310,12 @@ pub fn named_expense(
   },
 }
 
+-- The address of the group for other people.
+pub fn link_of(
+  _ state: State,
+) -> Text
+= state.origin ++ "/groups/" ++ Option.with_default(Spliit.Routes.group_id(state.route), default: "") ++ "/expenses?ref=share"
+
 -- The form for the settings of a group.
 fn draft_of(
   _ group: Spliit.Group.Group,
@@ -327,7 +355,7 @@ fn with_draft(
     Some(page) => State {
       ..state,
       draft: match state.route {
-        Spliit.Routes.Route.CreateExpense { prefill, .. } => Some(Spliit.Draft.start(group: page.group, prefill: prefill, today: state.today, paid_by: actor(state), reimbursement: t.expense_form.reimbursement)),
+        Spliit.Routes.Route.CreateExpense { prefill, .. } => Some(Spliit.Draft.start(group: page.group, prefill: prefill, today: state.today, paid_by: actor(state), reimbursement: state.tongue.words.expense_form.reimbursement)),
         Spliit.Routes.Route.EditExpense { .. } => Option.map(named_expense(state), f: fn(e) => Spliit.Draft.of_expense(e, group: page.group)),
         Spliit.Routes.Route.Home | Spliit.Routes.Route.Groups | Spliit.Routes.Route.CreateGroup | Spliit.Routes.Route.Group { .. } | Spliit.Routes.Route.Missing(_) => None,
       },
@@ -339,8 +367,10 @@ pub fn init(
   start: Start,
 ) -> (State, Array(Cmd))
 = {
+  let tongue = Option.with_default(start.tongue, default: Spliit.Tongue.english)
   let state = State {
     route: start.route,
+    tongue: tongue,
     today: start.today,
     content: match start.page {
       Some(page) => Content.Shown(page),
@@ -367,10 +397,13 @@ pub fn init(
     figures: start.figures,
     items: None,
     zone: "",
+    origin: "",
+    can_share: false,
+    is_copied: false,
     round: 0,
     active: "",
     next_id: "",
-    group_draft: new_group(),
+    group_draft: new_group(t: tongue),
     draft: None,
     quote: None,
     open: None,
@@ -619,7 +652,7 @@ fn go(
       wanted: None,
       draft: None,
       group_draft: if route == Spliit.Routes.Route.CreateGroup && state.route != route {
-        new_group()
+        new_group(t: state.tongue)
       } else {
         state.group_draft
       },
@@ -646,7 +679,7 @@ fn go(
           group_draft: if state.route == route {
             state.group_draft
           } else {
-            new_group()
+            new_group(t: state.tongue)
           },
           log: if is_same {
             state.log
@@ -712,18 +745,18 @@ pub fn choices(
   which: Spliit.Picker.Which,
 ) -> Array(Spliit.Picker.Choice)
 = match which {
-  Spliit.Picker.Which.GroupCurrency => Spliit.Picker.currencies(t: t, custom: t.group_form.currency_code_field.custom_option),
-  Spliit.Picker.Which.ExpenseCurrency => Array.drop(Spliit.Picker.currencies(t: t, custom: ""), 1),
-  Spliit.Picker.Which.Category => Spliit.Picker.categories(t: t),
-  Spliit.Picker.Which.Repeat => Spliit.Picker.repeats(t: t),
-  Spliit.Picker.Which.Mode => Spliit.Picker.modes(t: t),
-  Spliit.Picker.Which.ActiveUser => Array.concat([Spliit.Picker.Choice { value: "", label: t.group_form.settings.active_user_field.none, heading: "" }], ys: Array.map(Array.filter(state.group_draft.participants, fn(p) => !Text.is_empty(p.name)), fn(p) => Spliit.Picker.Choice { value: p.name, label: p.name, heading: "" })),
+  Spliit.Picker.Which.GroupCurrency => Spliit.Picker.currencies(tongue: state.tongue, custom: state.tongue.words.group_form.currency_code_field.custom_option),
+  Spliit.Picker.Which.ExpenseCurrency => Array.drop(Spliit.Picker.currencies(tongue: state.tongue, custom: ""), 1),
+  Spliit.Picker.Which.Category => Spliit.Picker.categories(t: state.tongue.words),
+  Spliit.Picker.Which.Repeat => Spliit.Picker.repeats(t: state.tongue.words),
+  Spliit.Picker.Which.Mode => Spliit.Picker.modes(t: state.tongue.words),
+  Spliit.Picker.Which.ActiveUser => Array.concat([Spliit.Picker.Choice { value: "", label: state.tongue.words.group_form.settings.active_user_field.none, heading: "" }], ys: Array.map(Array.filter(state.group_draft.participants, fn(p) => !Text.is_empty(p.name)), fn(p) => Spliit.Picker.Choice { value: p.name, label: p.name, heading: "" })),
   Spliit.Picker.Which.PaidBy => match page_of(state) {
     Some(page) => Spliit.Picker.people(page.group.participants),
     None => [],
   },
-  Spliit.Picker.Which.StatsPeriod => Spliit.Picker.periods(t: t),
-  Spliit.Picker.Which.StatsGrouping => Spliit.Picker.groupings(t: t),
+  Spliit.Picker.Which.StatsPeriod => Spliit.Picker.periods(t: state.tongue.words),
+  Spliit.Picker.Which.StatsGrouping => Spliit.Picker.groupings(t: state.tongue.words),
 }
 
 pub fn mode_name(
@@ -994,6 +1027,19 @@ pub fn on_ui(
     UiMsg.WhoPicked(who) => (State { ..state, who: who }, []),
     UiMsg.WhoSent => (State { ..state, dialog: None }, set_active(state: state, active: state.who)),
     UiMsg.MenuOpened(menu) => (State { ..state, menu: menu, is_url_wrong: false }, []),
+    UiMsg.TongueChosen(code) => (
+      State { ..state, menu: "" },
+      if code == state.tongue.code {
+        []
+      } else {
+        [Cmd.Speak(code)]
+      },
+    ),
+    UiMsg.ThemeChosen(name) => (State { ..state, menu: "" }, [Cmd.SetTheme(name)]),
+    UiMsg.LinkCopied => (state, [Cmd.Copy(link_of(state))]),
+    UiMsg.LinkSent => (state, [Cmd.SendLink { name: Option.with_default(Option.map(page_of(state), f: fn(page) => page.group.name), default: ""), url: link_of(state) }]),
+    UiMsg.CodeOpened => (State { ..state, menu: "", dialog: Some(Dialog.ScanMe) }, []),
+    UiMsg.CodeSaved => (state, [Cmd.SaveCode(Option.with_default(Option.map(page_of(state), f: fn(page) => page.group.name), default: ""))]),
     UiMsg.Starred(id) => shelve(state: state, change: fn(shelf) => starred(shelf, id: id)),
     UiMsg.Archived(id) => shelve(state: state, change: fn(shelf) => archived(shelf, id: id)),
     UiMsg.Forgotten(id) => shelve(state: state, change: fn(shelf) => without(shelf, ids: [id])),
@@ -1315,10 +1361,22 @@ pub fn on_server(
     (state, [])
   },
   ServerMsg.RateLoaded(quote) => (with_answer(state: State { ..state, quote: Some(quote) }), []),
-  ServerMsg.ClockRead { zone, today } => match Spliit.Day.parse(today) {
-    Some(day) => (with_clock(state: state, zone: zone, today: day), []),
-    None => (state, []),
+  ServerMsg.ClockRead { zone, today, origin, can_share } => {
+    let here = State { ..state, origin: origin, can_share: can_share }
+    match Spliit.Day.parse(today) {
+      Some(day) => (with_clock(state: here, zone: zone, today: day), []),
+      None => (here, []),
+    }
   },
+  ServerMsg.Spoken(tongue) => (State { ..state, tongue: tongue }, []),
+  ServerMsg.CopyShown(is_shown) => (
+    State { ..state, is_copied: is_shown },
+    if is_shown {
+      [Cmd.ForgetCopy]
+    } else {
+      []
+    },
+  ),
   ServerMsg.UrlFound(found) => match found {
     Some(recent) => {
       let changed = shelve(state: State { ..state, url: "", is_busy: false }, change: fn(shelf) => Shelf { ..shelf, recent: Array.concat([recent], ys: Array.filter(shelf.recent, fn(x) => x.id != recent.id)) })
@@ -1338,25 +1396,37 @@ pub fn title_of(
     None => "",
   }
   match state.route {
-    Spliit.Routes.Route.Home | Spliit.Routes.Route.Missing(_) => t.homepage.meta_title,
-    Spliit.Routes.Route.Groups => t.groups.my_groups ++ " · Spliit",
-    Spliit.Routes.Route.CreateGroup => t.groups.create_group ++ " · Spliit",
-    Spliit.Routes.Route.CreateExpense { .. } => t.expense_form.expense.create ++ " · " ++ name ++ " · Spliit",
-    Spliit.Routes.Route.EditExpense { .. } => t.expense_form.expense.edit ++ " · " ++ name ++ " · Spliit",
-    Spliit.Routes.Route.Group { tab, .. } => tab_name(tab) ++ " · " ++ name ++ " · Spliit",
+    Spliit.Routes.Route.Home | Spliit.Routes.Route.Missing(_) => state.tongue.words.homepage.meta_title,
+    Spliit.Routes.Route.Groups => state.tongue.words.groups.my_groups ++ " · Spliit",
+    Spliit.Routes.Route.CreateGroup => state.tongue.words.groups.create_group ++ " · Spliit",
+    Spliit.Routes.Route.CreateExpense { .. } => state.tongue.words.expense_form.expense.create ++ " · " ++ name ++ " · Spliit",
+    Spliit.Routes.Route.EditExpense { .. } => state.tongue.words.expense_form.expense.edit ++ " · " ++ name ++ " · Spliit",
+    Spliit.Routes.Route.Group { tab, .. } => page_title(t: state.tongue, tab) ++ " · " ++ name ++ " · Spliit",
   }
 }
 
+-- Like its tab, except for the statistics: the original names that page after its totals.
+fn page_title(
+  t: Spliit.Tongue.Tongue,
+  _ tab: Spliit.Routes.Tab,
+) -> Text
+= if tab == Spliit.Routes.Tab.Stats {
+  t.words.stats.totals.title
+} else {
+  tab_name(t: t, tab)
+}
+
 pub fn tab_name(
+  t: Spliit.Tongue.Tongue,
   _ tab: Spliit.Routes.Tab,
 ) -> Text
 = match tab {
-  Spliit.Routes.Tab.Expenses => t.expenses.title,
-  Spliit.Routes.Tab.Balances => t.balances.title,
-  Spliit.Routes.Tab.Information => t.information.title,
-  Spliit.Routes.Tab.Stats => t.stats.title,
-  Spliit.Routes.Tab.Activity => t.activity.title,
-  Spliit.Routes.Tab.Settings => t.settings.title,
+  Spliit.Routes.Tab.Expenses => t.words.expenses.title,
+  Spliit.Routes.Tab.Balances => t.words.balances.title,
+  Spliit.Routes.Tab.Information => t.words.information.title,
+  Spliit.Routes.Tab.Stats => t.words.stats.title,
+  Spliit.Routes.Tab.Activity => t.words.activity.title,
+  Spliit.Routes.Tab.Settings => t.words.settings.title,
 }
 
 pub machine Site {

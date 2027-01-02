@@ -9,12 +9,14 @@ import Spliit.Api
 import Spliit.Day
 import Spliit.Group
 import Spliit.Id
+import Spliit.Languages
 import Spliit.Machine
 import Spliit.Routes
 import Spliit.Sheet
 import Spliit.Stats
 import Spliit.Store
 import Spliit.Tables
+import Spliit.Tongue
 import Std.Clock
 import Std.Host.Server
 import Std.HttpServer
@@ -112,6 +114,28 @@ pub remote fn catch_up(
   fails { Spliit.Api.Refused }
   uses { Async, Host, Write }
 = page_of(id: id).await?
+
+pub remote fn language(
+  code: Text,
+) -> Option(Spliit.Tongue.Tongue)
+  fails { Spliit.Api.Refused }
+  uses { Async }
+= Spliit.Languages.tongue(code)
+
+-- The language that was chosen on an earlier visit, or the one that the browser asks for.
+fn tongue_for(
+  _ request: Std.HttpServer.PageRequest,
+) -> Option(Spliit.Tongue.Tongue)
+= {
+  let codes = Array.map(Spliit.Tongue.all, fn(one) => one.0)
+  let kept = Array.find(request.cookies, fn(c) => c.name == "NEXT_LOCALE" && Array.contains(codes, c.value))
+  Spliit.Languages.tongue(
+    match kept {
+      Some(cookie) => cookie.value,
+      None => Std.HttpServer.best_language(request.languages, offered: codes, default: Spliit.Tongue.english.code),
+    },
+  )
+}
 
 pub remote fn group_page(
   id: Text,
@@ -374,7 +398,7 @@ pub export fn site_page(
 = {
   let query = Array.map(request.query, fn(field) => (field.name, field.value))
   let route = Option.with_default(Spliit.Routes.parse(url: Std.Ui.Router.UrlPath { path: request.path, query: query, hash: "" }), default: Spliit.Routes.Route.Missing(request.path))
-  let start = Spliit.Machine.Start { route: route, today: today(), page: None, log: None, figures: None, is_broken: false }
+  let start = Spliit.Machine.Start { route: route, tongue: tongue_for(request), today: today(), page: None, log: None, figures: None, is_broken: false }
   match Spliit.Routes.group_id(route) {
     None => match route {
       Spliit.Routes.Route.Missing(_) => Std.HttpServer.AppPage.Missing(start),

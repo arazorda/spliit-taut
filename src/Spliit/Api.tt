@@ -4,6 +4,7 @@ realm shared
 import Core.Option
 import Spliit.Group
 import Spliit.Stats
+import Spliit.Tongue
 
 pub error Refused =
   | Unknown
@@ -112,6 +113,14 @@ pub remote fn picked_expenses(
   range: Spliit.Stats.Range,
   pick: Spliit.Stats.Pick,
 ) -> Array(Spliit.Stats.Item)
+  fails { Refused }
+  uses { Async }
+  auth public
+
+-- None for English, which the browser has already.
+pub remote fn language(
+  code: Text,
+) -> Option(Spliit.Tongue.Tongue)
   fails { Refused }
   uses { Async }
   auth public

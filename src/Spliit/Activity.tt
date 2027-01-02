@@ -5,6 +5,7 @@ realm shared
 import Core.Array
 import Core.Option
 import Core.Text
+import Spliit.Tongue
 import Spliit.Day
 import Spliit.Group
 import Spliit.GroupPage
@@ -17,22 +18,23 @@ import TautIntl.Show
 
 -- The heading over an entry, and whether the entries under it name their day.
 fn period_name(
+  t: Spliit.Tongue.Tongue,
   _ day: Spliit.Day.Day,
   today: Spliit.Day.Day,
 ) -> Text
 = {
-  let w = Spliit.Machine.t.activity.groups
+  let w = t.words.activity.groups
   let ago = Spliit.Day.Day.to_int(today) - Spliit.Day.Day.to_int(day)
   if ago <= 0 {
     w.today
   } else if ago == 1 {
     w.yesterday
-  } else if Spliit.Day.is_same_week(day, other: today, starts_on: 0) {
+  } else if Spliit.Day.is_same_week(day, other: today, starts_on: t.week_start) {
     w.earlier_this_week
-  } else if Spliit.Day.is_same_week(day, other: Spliit.Day.plus(today, days: -7), starts_on: 0) {
+  } else if Spliit.Day.is_same_week(day, other: Spliit.Day.plus(today, days: -7), starts_on: t.week_start) {
     w.last_week
   } else {
-    match Spliit.Day.period(day, today: today, starts_on: 0) {
+    match Spliit.Day.period(day, today: today, starts_on: t.week_start) {
       Spliit.Day.Period.Upcoming | Spliit.Day.Period.ThisWeek | Spliit.Day.Period.EarlierThisMonth => w.earlier_this_month,
       Spliit.Day.Period.LastMonth => w.last_month,
       Spliit.Day.Period.EarlierThisYear => w.earlier_this_year,
@@ -55,6 +57,7 @@ struct Block {
 }
 
 fn blocks(
+  t: Spliit.Tongue.Tongue,
   _ entries: Array(Spliit.Group.Activity),
   zone: Text,
   today: Spliit.Day.Day,
@@ -65,7 +68,7 @@ fn blocks(
     entries,
     init: none,
     step: fn(acc, e) => {
-      let name = period_name(day_of(e.at, zone: zone, today: today), today: today)
+      let name = period_name(t: t, day_of(e.at, zone: zone, today: today), today: today)
       let last = Array.len(acc) - 1
       if last >= 0 && acc[last].name == name {
         Array.set(acc, last, value: Block { name: name, entries: Array.push(acc[last].entries, value: e) })
@@ -81,7 +84,7 @@ pub view card(
   group: Spliit.Group.Group,
 ) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Embedded } = {
   div(class: "rounded-lg border bg-card text-card-foreground shadow-sm mb-4") {
-    Spliit.Ui.card_head(title: Spliit.Machine.t.activity.title, about: Spliit.Machine.t.activity.description)
+    Spliit.Ui.card_head(title: state.tongue.words.activity.title, about: state.tongue.words.activity.description)
     div(class: "p-6 pt-0 flex flex-col space-y-4") {
       match shown(state) {
         None => {
@@ -90,16 +93,16 @@ pub view card(
         Some(log) => {
           if Array.len(log.entries) == 0 {
             p(class: "text-sm py-6") {
-              text(Spliit.Machine.t.activity.no_activity)
+              text(state.tongue.words.activity.no_activity)
             }
           }
-          for block in blocks(log.entries, zone: state.zone, today: state.today) key block.name {
+          for block in blocks(t: state.tongue, log.entries, zone: state.zone, today: state.today) key block.name {
             div() {
               div(class: "text-muted-foreground text-xs py-1 font-semibold sticky top-16 bg-white dark:bg-[#1b1917]") {
                 text(block.name)
               }
               for entry in block.entries key entry.id {
-                entry_line(group: group, entry: entry, zone: state.zone, has_day: block.name != Spliit.Machine.t.activity.groups.today && block.name != Spliit.Machine.t.activity.groups.yesterday)
+                entry_line(t: state.tongue, group: group, entry: entry, zone: state.zone, has_day: block.name != state.tongue.words.activity.groups.today && block.name != state.tongue.words.activity.groups.yesterday)
               }
             }
           }
@@ -139,10 +142,11 @@ view loading() -> View(m) content { Flow } = {
 }
 
 fn template(
+  t: Spliit.Tongue.Tongue,
   _ kind: Spliit.Group.ActivityKind,
 ) -> Text
 = {
-  let w = Spliit.Machine.t.activity
+  let w = t.words.activity
   match kind {
     Spliit.Group.ActivityKind.GroupChanged => w.settings_modified,
     Spliit.Group.ActivityKind.ExpenseAdded => w.expense_created,
@@ -154,15 +158,17 @@ fn template(
 }
 
 fn who(
+  t: Spliit.Tongue.Tongue,
   _ entry: Spliit.Group.Activity,
   group: Spliit.Group.Group,
 ) -> Text
 = match Array.find(group.participants, fn(p) => p.id == entry.participant) {
   Some(found) => found.name,
-  None => Spliit.Machine.t.activity.someone,
+  None => t.words.activity.someone,
 }
 
 view entry_line(
+  t: Spliit.Tongue.Tongue,
   group: Spliit.Group.Group,
   entry: Spliit.Group.Activity,
   zone: Text,
@@ -178,16 +184,16 @@ view entry_line(
     div(class: "flex flex-col justify-between items-start") {
       if has_day {
         div(class: "mt-1 text-xs/5 text-muted-foreground") {
-          text(Spliit.Day.show_moment(entry.at, zone: zone, locale: Spliit.Machine.locale))
+          text(Spliit.Day.show_moment(entry.at, zone: zone, locale: t.code))
         }
       }
       div(class: "my-1 text-xs/5 text-muted-foreground") {
-        text(TautIntl.Show.time(locale: Spliit.Machine.locale, zone: zone, at: entry.at))
+        text(TautIntl.Show.time(locale: t.code, zone: zone, at: entry.at))
       }
     }
     div(class: "flex-1") {
       div(class: "m-1") {
-        for piece in Spliit.Rich.told(template(entry.kind), values: [("expense", entry.title), ("participant", who(entry, group: group))]) key piece.at {
+        for piece in Spliit.Rich.told(template(t: t, entry.kind), values: [("expense", entry.title), ("participant", who(t: t, entry, group: group))]) key piece.at {
           match piece.tag {
             "em" => {
               em() {

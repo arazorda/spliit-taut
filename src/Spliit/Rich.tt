@@ -63,6 +63,33 @@ fn form(
   None => None,
 }
 
+fn branch(
+  _ branches: Text,
+  name: Text,
+) -> Text
+= match Text.split_once(" " ++ branches, " " ++ name ++ " {") {
+  None => "",
+  Some((_before, rest)) => match Text.split_once(rest, "}") {
+    None => rest,
+    Some((words, _after)) => words,
+  },
+}
+
+-- "{difference} {direction, select, over {more} other {less}} than" with one of the two words. `start` is what comes
+-- before them, such as "{direction, select, ".
+pub fn chosen(
+  _ template: Text,
+  start: Text,
+  name: Text,
+) -> Text
+= match Text.split_once(template, start) {
+  None => template,
+  Some((before, rest)) => match Text.split_once(rest, "}}") {
+    None => template,
+    Some((branches, after)) => before ++ branch(branches ++ "}", name: name) ++ after,
+  },
+}
+
 -- "{count, plural, one {# day} other {# days}}" with the form of the word that goes with the number.
 pub fn counted(
   _ template: Text,
@@ -85,3 +112,8 @@ test "one and more" = {
 test "a sign in a value" = told("<em>{expense}</em> by", values: [("expense", "a <b")]) == [Piece { at: 1, tag: "em", body: "a <b" }, Piece { at: 2, tag: "", body: " by" }]
 
 test "tags" = pieces("Paid by <strong>{paidBy}</strong> for <paidFor></paidFor>") == [Piece { at: 0, tag: "", body: "Paid by " }, Piece { at: 1, tag: "strong", body: "{paidBy}" }, Piece { at: 2, tag: "", body: " for " }, Piece { at: 3, tag: "paidFor", body: "" }]
+
+test "one of two words" = {
+  let start = "{n, select, "
+  chosen("a {n, select, over {more} other {less}} than", start: start, name: "over") == "a more than" && chosen("as it is", start: start, name: "over") == "as it is"
+}

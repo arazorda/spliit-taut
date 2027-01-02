@@ -4,6 +4,7 @@ realm shared
 import Core.Array
 import Core.Int
 import Core.Option
+import Spliit.Tongue
 import Spliit.Group
 import Spliit.Icon
 import Spliit.Machine
@@ -11,22 +12,24 @@ import Spliit.Picker
 import Spliit.Ui
 
 fn note_of(
+  t: Spliit.Tongue.Tongue,
   _ problem: Spliit.Group.Problem,
 ) -> Text
 = match problem {
-  Spliit.Group.Problem.NameShort => Spliit.Machine.t.schema_errors.min2,
-  Spliit.Group.Problem.NameLong => Spliit.Machine.t.schema_errors.max50,
-  Spliit.Group.Problem.NameTaken => Spliit.Machine.t.schema_errors.duplicate_participant_name,
-  Spliit.Group.Problem.SymbolShort => Spliit.Machine.t.schema_errors.min1,
-  Spliit.Group.Problem.SymbolLong => Spliit.Machine.t.schema_errors.max5,
-  Spliit.Group.Problem.NoParticipants => Spliit.Machine.t.schema_errors.min1,
+  Spliit.Group.Problem.NameShort => t.words.schema_errors.min2,
+  Spliit.Group.Problem.NameLong => t.words.schema_errors.max50,
+  Spliit.Group.Problem.NameTaken => t.words.schema_errors.duplicate_participant_name,
+  Spliit.Group.Problem.SymbolShort => t.words.schema_errors.min1,
+  Spliit.Group.Problem.SymbolLong => t.words.schema_errors.max5,
+  Spliit.Group.Problem.NoParticipants => t.words.schema_errors.min1,
 }
 
 fn fault_at(
+  t: Spliit.Tongue.Tongue,
   faults: Array(Spliit.Group.Fault),
   place: Spliit.Group.Place,
 ) -> Option(Text)
-= Option.map(Array.find(faults, fn(f) => f.place == place), f: fn(f) => note_of(f.problem))
+= Option.map(Array.find(faults, fn(f) => f.place == place), f: fn(f) => note_of(t: t, f.problem))
 
 fn has(
   _ note: Option(Text),
@@ -43,12 +46,13 @@ struct Seat {
 }
 
 fn seats(
+  t: Spliit.Tongue.Tongue,
   draft: Spliit.Machine.GroupDraft,
   faults: Array(Spliit.Group.Fault),
 ) -> Array(Seat)
 = {
   let none: Array(Seat) = []
-  Array.fold(draft.participants, init: none, step: fn(acc, p) => Array.push(acc, value: Seat { at: Array.len(acc), entry: p, note: fault_at(faults: faults, place: Spliit.Group.Place.Participant(Array.len(acc))) }))
+  Array.fold(draft.participants, init: none, step: fn(acc, p) => Array.push(acc, value: Seat { at: Array.len(acc), entry: p, note: fault_at(t: t, faults: faults, place: Spliit.Group.Place.Participant(Array.len(acc))) }))
 }
 
 view field(
@@ -108,37 +112,37 @@ view form_of(
     div(class: "rounded-lg border bg-card text-card-foreground shadow-sm mb-4") {
       div(class: "flex flex-col space-y-1.5 p-6") {
         h3(class: "text-2xl font-semibold leading-none tracking-tight") {
-          text(Spliit.Machine.t.group_form.title)
+          text(state.tongue.words.group_form.title)
         }
       }
       div(class: "p-6 pt-0 grid grid-cols-1 sm:grid-cols-2 gap-4") {
         div(class: "col-span-2 md:col-span-1 space-y-2") {
-          field(id: "name", words: Spliit.Machine.t.group_form.name_field.label, note: fault_at(faults: faults, place: Spliit.Group.Place.Name), value: state.group_draft.name, placeholder: Spliit.Machine.t.group_form.name_field.placeholder, on_input: fn(raw) => Spliit.Machine.UiMsg.GroupNamed(raw))
-          about(id: "name", words: Spliit.Machine.t.group_form.name_field.description, note: fault_at(faults: faults, place: Spliit.Group.Place.Name))
+          field(id: "name", words: state.tongue.words.group_form.name_field.label, note: fault_at(t: state.tongue, faults: faults, place: Spliit.Group.Place.Name), value: state.group_draft.name, placeholder: state.tongue.words.group_form.name_field.placeholder, on_input: fn(raw) => Spliit.Machine.UiMsg.GroupNamed(raw))
+          about(id: "name", words: state.tongue.words.group_form.name_field.description, note: fault_at(t: state.tongue, faults: faults, place: Spliit.Group.Place.Name))
         }
         div(class: "col-span-2 md:col-span-1 space-y-2") {
-          Spliit.Ui.field_label(target: "currency-code", words: Spliit.Machine.t.group_form.currency_code_field.label, is_wrong: false)
-          Spliit.Ui.long_list(state: state, which: Spliit.Picker.Which.GroupCurrency, field: "currency-code", placeholder: Spliit.Machine.t.currencies.search, nothing: Spliit.Machine.t.currencies.no_currency)
+          Spliit.Ui.field_label(target: "currency-code", words: state.tongue.words.group_form.currency_code_field.label, is_wrong: false)
+          Spliit.Ui.long_list(state: state, which: Spliit.Picker.Which.GroupCurrency, field: "currency-code", placeholder: state.tongue.words.currencies.search, nothing: state.tongue.words.currencies.no_currency)
           Spliit.Ui.hint(
             words: if state.group_draft.group == "" {
-              Spliit.Machine.t.group_form.currency_code_field.create_description
+              state.tongue.words.group_form.currency_code_field.create_description
             } else {
-              Spliit.Machine.t.group_form.currency_code_field.edit_description
+              state.tongue.words.group_form.currency_code_field.edit_description
             },
           )
         }
         if state.group_draft.currency_code == "" {
           div(class: "col-span-2 md:col-span-1 space-y-2") {
-            field(id: "currency", words: Spliit.Machine.t.group_form.currency_field.label, note: fault_at(faults: faults, place: Spliit.Group.Place.Symbol), value: state.group_draft.symbol, placeholder: Spliit.Machine.t.group_form.currency_field.placeholder, on_input: fn(raw) => Spliit.Machine.UiMsg.SymbolTyped(raw))
-            about(id: "currency", words: Spliit.Machine.t.group_form.currency_field.description, note: fault_at(faults: faults, place: Spliit.Group.Place.Symbol))
+            field(id: "currency", words: state.tongue.words.group_form.currency_field.label, note: fault_at(t: state.tongue, faults: faults, place: Spliit.Group.Place.Symbol), value: state.group_draft.symbol, placeholder: state.tongue.words.group_form.currency_field.placeholder, on_input: fn(raw) => Spliit.Machine.UiMsg.SymbolTyped(raw))
+            about(id: "currency", words: state.tongue.words.group_form.currency_field.description, note: fault_at(t: state.tongue, faults: faults, place: Spliit.Group.Place.Symbol))
           }
         }
         div(class: "col-span-2") {
           div(class: "col-span-2 md:col-span-1 space-y-2") {
             label(html_for: "information", class: "text-sm font-medium leading-none") {
-              text(Spliit.Machine.t.group_form.information_field.label)
+              text(state.tongue.words.group_form.information_field.label)
             }
-            textarea(id: "information", name: "information", class: Spliit.Ui.area_look, rows: 2, maxlength: 10000, placeholder: Spliit.Machine.t.group_form.information_field.placeholder, value: state.group_draft.information, on_input: Spliit.Machine.UiMsg.InformationTyped)
+            textarea(id: "information", name: "information", class: Spliit.Ui.area_look, rows: 2, maxlength: 10000, placeholder: state.tongue.words.group_form.information_field.placeholder, value: state.group_draft.information, on_input: Spliit.Machine.UiMsg.InformationTyped)
           }
         }
       }
@@ -146,13 +150,13 @@ view form_of(
     div(class: "rounded-lg border bg-card text-card-foreground shadow-sm mb-4") {
       div(class: "flex flex-col space-y-1.5 p-6") {
         h3(class: "text-2xl font-semibold leading-none tracking-tight") {
-          text(Spliit.Machine.t.group_form.participants.title)
+          text(state.tongue.words.group_form.participants.title)
         }
-        Spliit.Ui.hint(words: Spliit.Machine.t.group_form.participants.description)
+        Spliit.Ui.hint(words: state.tongue.words.group_form.participants.description)
       }
       div(class: "p-6 pt-0") {
         ul(class: "flex flex-col gap-2") {
-          for seat in seats(draft: state.group_draft, faults: faults) key seat.entry.key {
+          for seat in seats(t: state.tongue, draft: state.group_draft, faults: faults) key seat.entry.key {
             li() {
               div(class: "col-span-2 md:col-span-1 space-y-2") {
                 label(class: "sr-only", html_for: "participant-" ++ Int.to_text(seat.entry.key)) {
@@ -163,7 +167,7 @@ view form_of(
                     id: "participant-" ++ Int.to_text(seat.entry.key),
                     name: "participants." ++ Int.to_text(seat.at) ++ ".name",
                     class: Spliit.Ui.field_look,
-                    placeholder: Spliit.Machine.t.group_form.participants.new,
+                    placeholder: state.tongue.words.group_form.participants.new,
                     autofocus: seat.entry.id == "" && seat.entry.key > 2,
                     aria_invalid: if has(seat.note) {
                       "true"
@@ -179,7 +183,7 @@ view form_of(
                         Spliit.Icon.icon(of: Spliit.Icon.Icon.Trash2, look: ClassList.of("w-4 h-4 text-destructive opacity-50"))
                       }
                       div(id: "needed-" ++ Int.to_text(seat.entry.key), role: "tooltip", class: "hidden group-hover:block absolute right-0 top-full z-50 w-64 rounded-md border bg-popover p-4 text-popover-foreground shadow-md text-sm") {
-                        text(Spliit.Machine.t.group_form.participants.protected_participant)
+                        text(state.tongue.words.group_form.participants.protected_participant)
                       }
                     }
                   } else {
@@ -196,23 +200,23 @@ view form_of(
       }
       div(class: "flex items-center p-6 pt-0") {
         button(kind: Button, class: Spliit.Ui.secondary, on_click: Spliit.Machine.UiMsg.ParticipantAdded) {
-          text(Spliit.Machine.t.group_form.participants.add)
+          text(state.tongue.words.group_form.participants.add)
         }
       }
     }
     div(class: "rounded-lg border bg-card text-card-foreground shadow-sm mb-4") {
       div(class: "flex flex-col space-y-1.5 p-6") {
         h3(class: "text-2xl font-semibold leading-none tracking-tight") {
-          text(Spliit.Machine.t.group_form.settings.title)
+          text(state.tongue.words.group_form.settings.title)
         }
-        Spliit.Ui.hint(words: Spliit.Machine.t.group_form.settings.description)
+        Spliit.Ui.hint(words: state.tongue.words.group_form.settings.description)
       }
       div(class: "p-6 pt-0") {
         div(class: "grid sm:grid-cols-2 gap-4") {
           div(class: "col-span-2 md:col-span-1 space-y-2") {
-            Spliit.Ui.field_label(target: "active-user", words: Spliit.Machine.t.group_form.settings.active_user_field.label, is_wrong: false)
-            Spliit.Ui.short_list(state: state, which: Spliit.Picker.Which.ActiveUser, field: "active-user", test_id: "active-user", placeholder: Spliit.Machine.t.group_form.settings.active_user_field.none, look: Spliit.Ui.wide, name: "")
-            Spliit.Ui.hint(words: Spliit.Machine.t.group_form.settings.active_user_field.description)
+            Spliit.Ui.field_label(target: "active-user", words: state.tongue.words.group_form.settings.active_user_field.label, is_wrong: false)
+            Spliit.Ui.short_list(state: state, which: Spliit.Picker.Which.ActiveUser, field: "active-user", test_id: "active-user", placeholder: state.tongue.words.group_form.settings.active_user_field.none, look: Spliit.Ui.wide, name: "")
+            Spliit.Ui.hint(words: state.tongue.words.group_form.settings.active_user_field.description)
           }
         }
       }
@@ -223,25 +227,25 @@ view form_of(
           Spliit.Icon.icon(of: Spliit.Icon.Icon.Loader2, look: ClassList.of("mr-2 h-4 w-4 animate-spin"))
           text(
             if state.group_draft.group == "" {
-              Spliit.Machine.t.group_form.settings.creating
+              state.tongue.words.group_form.settings.creating
             } else {
-              Spliit.Machine.t.group_form.settings.saving
+              state.tongue.words.group_form.settings.saving
             },
           )
         } else {
           Spliit.Icon.icon(of: Spliit.Icon.Icon.Save, look: ClassList.of("w-4 h-4 mr-2"))
           text(
             if state.group_draft.group == "" {
-              Spliit.Machine.t.group_form.settings.create
+              state.tongue.words.group_form.settings.create
             } else {
-              Spliit.Machine.t.group_form.settings.save
+              state.tongue.words.group_form.settings.save
             },
           )
         }
       }
       if state.group_draft.group == "" {
         a(class: Spliit.Ui.ghost, href: Url.parse("/groups")) {
-          text(Spliit.Machine.t.group_form.settings.cancel)
+          text(state.tongue.words.group_form.settings.cancel)
         }
       }
     }
