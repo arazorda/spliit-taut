@@ -19,6 +19,32 @@ pub struct Share {
   shares: Int,
 }
 
+-- How the next expenses of a group start, when somebody saved that. Nobody in `paid_for` is everybody with one share.
+pub struct Habit {
+  mode: SplitMode,
+  paid_for: Array(Share),
+}
+
+pub fn mode_name(
+  _ mode: SplitMode,
+) -> Text
+= match mode {
+  SplitMode.Evenly => "EVENLY",
+  SplitMode.ByShares => "BY_SHARES",
+  SplitMode.ByPercentage => "BY_PERCENTAGE",
+  SplitMode.ByAmount => "BY_AMOUNT",
+}
+
+pub fn mode_of(
+  _ name: Text,
+) -> SplitMode
+= match name {
+  "BY_SHARES" => SplitMode.ByShares,
+  "BY_PERCENTAGE" => SplitMode.ByPercentage,
+  "BY_AMOUNT" => SplitMode.ByAmount,
+  _ => SplitMode.Evenly,
+}
+
 -- FNV-1a over UTF-16. It picks who takes the smallest unit that is left over, so the choice moves from expense to expense.
 fn hash(
   _ id: Text,
@@ -143,6 +169,7 @@ pub fn share_of(
   None => 0,
 }
 
+@derive(Schema)
 pub struct Balance {
   participant: Text,
   paid: Int,

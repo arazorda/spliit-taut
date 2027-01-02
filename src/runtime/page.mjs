@@ -29,6 +29,72 @@ export function saveCode(name) {
   code.src = 'data:image/svg+xml,' + encodeURIComponent(new XMLSerializer().serializeToString(copy))
 }
 
+const pause = (ms) => new Promise((done) => setTimeout(done, ms))
+
+/** Waits until the message has been seen for 5 seconds. Time does not count while the pointer or the focus is on it. */
+export async function toastOver(key) {
+  await pause(100)
+  for (let left = 5000; left > 0; await pause(100)) {
+    const toast = document.getElementById('toast-' + key)
+    if (!toast) return
+    if (!toast.matches(':hover, :focus-within') && !document.hidden) left -= 100
+  }
+}
+
+const stop = (stream) => stream?.getTracks().forEach((track) => track.stop())
+
+export async function startCamera() {
+  let stream
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
+    const video = document.getElementById('camera')
+    if (!video) throw new Error('The window was closed')
+    video.srcObject = stream
+    await video.play()
+    return ''
+  } catch (error) {
+    stop(stream)
+    return error.name
+  }
+}
+
+/** Chrome on Android and Safari on the Mac can read codes themselves. The others load a reader for it. */
+async function codeReader() {
+  if ((await globalThis.BarcodeDetector?.getSupportedFormats())?.includes('qr_code')) {
+    const detector = new BarcodeDetector({ formats: ['qr_code'] })
+    return async (video) => (await detector.detect(video))[0]?.rawValue
+  }
+  if (!globalThis.jsQR) {
+    await new Promise((done, fail) => document.head.append(Object.assign(document.createElement('script'), { src: '/jsqr.js', onload: done, onerror: fail })))
+  }
+  const pen = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+  return (video) => {
+    const scale = Math.min(1, 800 / Math.max(video.videoWidth, video.videoHeight))
+    const width = (pen.canvas.width = Math.round(video.videoWidth * scale))
+    const height = (pen.canvas.height = Math.round(video.videoHeight * scale))
+    pen.drawImage(video, 0, 0, width, height)
+    return globalThis.jsQR(pen.getImageData(0, 0, width, height).data, width, height)?.data
+  }
+}
+
+export async function readCode() {
+  const video = document.getElementById('camera')
+  const stream = video?.srcObject
+  try {
+    const read = await codeReader()
+    while (video?.isConnected) {
+      const text = video.videoWidth && (await read(video))
+      if (text) return text
+      await pause(100)
+    }
+  } catch (error) {
+    console.error(error)
+  } finally {
+    stop(stream)
+  }
+  return ''
+}
+
 const WINDOWS = '.popup-end'
 
 /** The keys of every menu and small window: Escape closes, and in a menu the arrows, Home and End move. */

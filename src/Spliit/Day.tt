@@ -181,6 +181,14 @@ pub fn show_moment(
 ) -> Text
 = TautIntl.Show.day(locale: locale, style: TautIntl.Show.DayStyle.Medium, iso: TautIntl.Show.day_at(zone: zone, at: at))
 
+-- The day of a moment as "December 31, 2026".
+pub fn show_long(
+  _ at: Int,
+  zone: Text,
+  locale: Text,
+) -> Text
+= TautIntl.Show.day(locale: locale, style: TautIntl.Show.DayStyle.Long, iso: TautIntl.Show.day_at(zone: zone, at: at))
+
 pub fn is_same_week(
   _ at: Day,
   other: Day,

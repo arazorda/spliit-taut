@@ -140,6 +140,9 @@
   top: calc(100% + 4px);
   inset-inline-end: 0;
 }
+.popup-start {
+  inset-inline: 0 auto;
+}
 /* Under the middle of its button, which is higher than its line. */
 .popup-center {
   top: calc(100% + 12.5px);

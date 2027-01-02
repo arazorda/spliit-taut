@@ -13,6 +13,7 @@ import Spliit.Id
 import Spliit.Machine
 import Spliit.Rate
 import Spliit.Routes
+import Spliit.Split
 import Spliit.Stats
 import Spliit.Tongue
 import Spliit.View
@@ -72,6 +73,41 @@ fn read_active(
     }
   }
   stored(key)
+}
+
+@derive(Schema)
+struct HabitRow {
+  splitMode: Text,
+  paidFor: Option(Array(Spliit.Split.Share)),
+}
+
+-- The same words in the same place as the original.
+fn habit_key(
+  group: Text,
+) -> Text
+= group ++ "-defaultSplittingOptions"
+
+fn read_habit(
+  group: Text,
+) -> Option(Spliit.Split.Habit)
+  uses { Host }
+= Option.map(Json.parse(HabitRow.schema, stored(habit_key(group: group))), f: fn(row) => Spliit.Split.Habit { mode: Spliit.Split.mode_of(row.splitMode), paid_for: Option.with_default(row.paidFor, default: []) })
+
+fn write_habit(
+  group: Text,
+  habit: Spliit.Split.Habit,
+) -> Unit
+  uses { Host, Write }
+= {
+  let row = HabitRow {
+    splitMode: Spliit.Split.mode_name(habit.mode),
+    paidFor: if Array.len(habit.paid_for) == 0 {
+      None
+    } else {
+      Some(habit.paid_for)
+    },
+  }
+  let _ = Std.Storage.local_set(key: habit_key(group: group), value: Std.Http.encode_json(schema: HabitRow.schema, value: row))
 }
 
 fn read_recent() -> Array(Spliit.Machine.Recent)
@@ -179,12 +215,39 @@ fn perform(
   },
   Spliit.Machine.Cmd.ReadActive(group) => {
     remember(group: group)
-    Spliit.Machine.ServerMsg.ActiveRead { group: group.id, active: read_active(group: group) }
+    Spliit.Machine.ServerMsg.ActiveRead { group: group.id, active: read_active(group: group), habit: read_habit(group: group.id) }
   },
   Spliit.Machine.Cmd.SetActive { group, active } => {
     let _ = Std.Storage.local_set(key: group ++ "-activeUser", value: active)
-    Spliit.Machine.ServerMsg.ActiveRead { group: group, active: active }
+    Spliit.Machine.ServerMsg.ActiveRead { group: group, active: active, habit: read_habit(group: group) }
   },
+  Spliit.Machine.Cmd.KeepHabit { group, habit } => {
+    write_habit(group: group, habit: habit)
+    Spliit.Machine.ServerMsg.Nothing
+  },
+  Spliit.Machine.Cmd.DeleteGroup { group, by, name } => try {
+    Spliit.Machine.ServerMsg.GroupDeleted(Spliit.Api.delete_group(group: group, by: by, name: name).await?)
+  } catch {
+    Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => Spliit.Machine.ServerMsg.DeleteRefused,
+  },
+  Spliit.Machine.Cmd.RestoreGroup { group, by } => try {
+    Spliit.Machine.ServerMsg.GroupRestored(Spliit.Api.restore_group(group: group, by: by).await?)
+  } catch {
+    Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => Spliit.Machine.ServerMsg.RestoreRefused,
+  },
+  Spliit.Machine.Cmd.WaitForToast(key) => {
+    Spliit.Browser.wait_for_toast(key).await
+    Spliit.Machine.ServerMsg.ToastOver(key)
+  },
+  Spliit.Machine.Cmd.StartCamera => Spliit.Machine.ServerMsg.CameraStarted(
+    match Spliit.Browser.start_camera().await {
+      "" => None,
+      "NotAllowedError" => Some(Spliit.Machine.CameraFault.Denied),
+      "NotFoundError" => Some(Spliit.Machine.CameraFault.Missing),
+      _ => Some(Spliit.Machine.CameraFault.Broken),
+    },
+  ),
+  Spliit.Machine.Cmd.ReadCode => Spliit.Machine.ServerMsg.CodeRead(Spliit.Browser.read_code().await),
   Spliit.Machine.Cmd.ReadShelf => Spliit.Machine.ServerMsg.ShelfRead(read_shelf()),
   Spliit.Machine.Cmd.WriteShelf(shelf) => {
     write_shelf(shelf: shelf)

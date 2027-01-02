@@ -83,6 +83,61 @@ view nothing(
   }
 }
 
+fn way_look(
+  is_on: Bool,
+) -> ClassList
+= ClassList.join(
+  ClassList.of("inline-flex items-center justify-center whitespace-nowrap text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 h-9 rounded-md px-3 flex-1 min-w-[120px]"),
+  if is_on {
+    ClassList.of("bg-primary text-primary-foreground hover:bg-primary/90")
+  } else {
+    ClassList.of("border border-input bg-background hover:bg-accent hover:text-accent-foreground")
+  },
+)
+
+-- The camera stops as soon as its picture leaves the page.
+view scanner(
+  t: Spliit.Tongue.Tongue,
+  scan: Spliit.Machine.Scan,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive, Embedded } = {
+  let w = t.words.groups.add_by_url.scanner
+  div(class: "flex flex-col gap-3") {
+    div(class: "w-full") {
+      if scan == Spliit.Machine.Scan.Starting || scan == Spliit.Machine.Scan.Looking {
+        video(id: "camera", muted: true, playsinline: true, class: "w-full")
+      }
+    }
+    if scan == Spliit.Machine.Scan.Looking {
+      button(kind: Button, class: ClassList.join(Spliit.Ui.destructive, ClassList.of("w-full")), on_click: Spliit.Machine.UiMsg.ScanPicked { is_on: false }) {
+        Spliit.Icon.icon(of: Spliit.Icon.Icon.X, look: ClassList.of("w-4 h-4 mr-2"))
+        text(w.stop_scanning)
+      }
+    } else {
+      button(kind: Button, class: ClassList.join(Spliit.Ui.primary, ClassList.of("w-full")), on_click: Spliit.Machine.UiMsg.CameraAsked) {
+        Spliit.Icon.icon(of: Spliit.Icon.Icon.Camera, look: ClassList.of("w-4 h-4 mr-2"))
+        text(w.start_camera)
+      }
+    }
+    match scan {
+      Spliit.Machine.Scan.NoCamera(why) => {
+        div(class: "text-sm text-destructive text-center") {
+          text(w.permission_error)
+        }
+        p(class: "text-destructive", role: "alert") {
+          text(
+            match why {
+              Spliit.Machine.CameraFault.Denied => w.permission_denied,
+              Spliit.Machine.CameraFault.Missing => w.no_camera,
+              Spliit.Machine.CameraFault.Broken => w.camera_error,
+            },
+          )
+        }
+      },
+      Spliit.Machine.Scan.Typing | Spliit.Machine.Scan.Waiting | Spliit.Machine.Scan.Starting | Spliit.Machine.Scan.Looking => {},
+    }
+  }
+}
+
 view by_url(
   state: Spliit.Machine.State,
 ) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Form, Embedded } = {
@@ -93,15 +148,29 @@ view by_url(
     p() {
       text(state.tongue.words.groups.add_by_url.description)
     }
-    form(class: "flex gap-2 flex-wrap", on_submit: Spliit.Machine.UiMsg.UrlSent) {
-      input(kind: "url", required: true, autofocus: true, aria_label: "URL", placeholder: "https://spliit.app/...", class: ClassList.join(Spliit.Ui.field_look, ClassList.of("flex-1 min-w-[200px]")), value: state.url, disabled: state.is_busy, on_input: Spliit.Machine.UiMsg.UrlTyped)
-      button(kind: Submit, disabled: state.is_busy, aria_label: state.tongue.words.groups.add_by_url.button, class: "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 w-10 flex-shrink-0") {
-        if state.is_busy {
-          Spliit.Icon.icon(of: Spliit.Icon.Icon.Loader2, look: ClassList.of("w-4 h-4 animate-spin"))
-        } else {
-          Spliit.Icon.icon(of: Spliit.Icon.Icon.Plus, look: ClassList.of("w-4 h-4"))
+    div(class: "flex gap-2 border-b pb-3 flex-wrap sm:hidden") {
+      button(kind: Button, class: way_look(is_on: state.scan == Spliit.Machine.Scan.Typing), on_click: Spliit.Machine.UiMsg.ScanPicked { is_on: false }) {
+        Spliit.Icon.icon(of: Spliit.Icon.Icon.Link, look: ClassList.of("w-4 h-4 mr-2"))
+        text(state.tongue.words.groups.add_by_url.url_mode)
+      }
+      button(kind: Button, class: way_look(is_on: state.scan != Spliit.Machine.Scan.Typing), on_click: Spliit.Machine.UiMsg.ScanPicked { is_on: true }) {
+        Spliit.Icon.icon(of: Spliit.Icon.Icon.QrCode, look: ClassList.of("w-4 h-4 mr-2"))
+        text(state.tongue.words.groups.add_by_url.qr_mode)
+      }
+    }
+    if state.scan == Spliit.Machine.Scan.Typing {
+      form(class: "flex gap-2 flex-wrap", on_submit: Spliit.Machine.UiMsg.UrlSent) {
+        input(kind: "url", required: true, autofocus: true, aria_label: "URL", placeholder: "https://spliit.app/...", class: ClassList.join(Spliit.Ui.field_look, ClassList.of("flex-1 min-w-[200px]")), value: state.url, disabled: state.is_busy, on_input: Spliit.Machine.UiMsg.UrlTyped)
+        button(kind: Submit, disabled: state.is_busy, aria_label: state.tongue.words.groups.add_by_url.button, class: "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground hover:bg-primary/90 h-10 w-10 flex-shrink-0") {
+          if state.is_busy {
+            Spliit.Icon.icon(of: Spliit.Icon.Icon.Loader2, look: ClassList.of("w-4 h-4 animate-spin"))
+          } else {
+            Spliit.Icon.icon(of: Spliit.Icon.Icon.Plus, look: ClassList.of("w-4 h-4"))
+          }
         }
       }
+    } else {
+      scanner(t: state.tongue, scan: state.scan)
     }
     if state.is_url_wrong {
       p(class: "text-destructive", role: "alert") {

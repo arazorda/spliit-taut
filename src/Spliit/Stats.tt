@@ -40,6 +40,7 @@ pub fn period_of(
 = Option.with_default(Array.find(periods, fn(p) => period_key(p) == key), default: Period.All)
 
 -- Both days belong to it. `None` is no limit.
+@derive(Schema)
 pub struct Range {
   from: Option(Spliit.Day.Day),
   to: Option(Spliit.Day.Day),
@@ -89,11 +90,13 @@ fn holds(
 ) -> Bool
 = Option.with_default(Option.map(range.from, f: fn(from) => number(at) >= number(from)), default: true) && Option.with_default(Option.map(range.to, f: fn(to) => number(at) <= number(to)), default: true)
 
+@derive(Schema)
 pub struct Largest {
   title: Text,
   amount: Int,
 }
 
+@derive(Schema)
 pub struct Person {
   participant: Text,
   paid: Int,
@@ -102,6 +105,7 @@ pub struct Person {
 }
 
 -- What a category cost in a month. `spent` leaves out income. Months are counted from the year 0.
+@derive(Schema)
 pub struct Cell {
   month: Int,
   category: Int,
@@ -110,12 +114,14 @@ pub struct Cell {
 }
 
 -- The expenses that come again, by how often.
+@derive(Schema)
 pub struct Repeating {
   repeat: Spliit.Group.Repeat,
   count: Int,
   total: Int,
 }
 
+@derive(Schema)
 pub struct Figures {
   range: Range,
   count: Int,

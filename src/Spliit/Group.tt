@@ -71,6 +71,13 @@ pub struct Page {
   named: Option(Expense),
   -- A repeated expense waits for its next copy.
   is_due: Bool,
+  deletion: Option(Deletion),
+}
+
+-- A group that somebody deleted stays for 30 days. `at` is when it goes, in milliseconds since 1970.
+pub struct Deletion {
+  at: Int,
+  can_restore: Bool,
 }
 
 -- A new participant has the id "".

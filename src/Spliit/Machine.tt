@@ -22,6 +22,8 @@ pub struct Start {
   route: Spliit.Routes.Route,
   -- None is English, which every browser has already.
   tongue: Option(Spliit.Tongue.Tongue),
+  -- Whether this site lets its visitors delete a group.
+  can_delete: Bool,
   today: Spliit.Day.Day,
   page: Option(Spliit.Group.Page),
   log: Option(Spliit.Group.Log),
@@ -97,6 +99,27 @@ pub type Dialog =
   | ScanMe
   | Picked(Spliit.Stats.Pick)
 
+-- A message in the corner, which goes by itself after a moment.
+pub struct Toast {
+  key: Int,
+  title: Text,
+  about: Text,
+  is_bad: Bool,
+}
+
+-- How the window for adding a group gets its address.
+pub type Scan =
+  | Typing
+  | Waiting
+  | Starting
+  | Looking
+  | NoCamera(CameraFault)
+
+pub type CameraFault =
+  | Denied
+  | Missing
+  | Broken
+
 pub struct Recent {
   id: Text,
   name: Text,
@@ -144,6 +167,15 @@ pub struct State {
   can_share: Bool,
   -- Set for a moment after the address of the group was copied.
   is_copied: Bool,
+  scan: Scan,
+  can_delete: Bool,
+  -- The name that confirms the deletion of a group.
+  delete_name: Text,
+  toast: Option(Toast),
+  -- How many messages there have been.
+  toasts: Int,
+  -- How new expenses of this group start.
+  habit: Option(Spliit.Split.Habit),
   round: Int,
   -- The participant who uses this browser: an id, "None", or "" when nobody has said.
   active: Text,
@@ -205,6 +237,12 @@ pub type UiMsg =
   | Forgotten(Text)
   | UrlTyped(Text)
   | UrlSent
+  | ScanPicked { is_on: Bool }
+  | CameraAsked
+  | DeleteNameTyped(Text)
+  | GroupDeleteSent
+  | RestoreAsked
+  | ToastClosed
   | CardsRetried
   | RangeTyped { is_start: Bool, raw: Text }
   | ChartPicked { is_columns: Bool }
@@ -220,7 +258,7 @@ pub type ServerMsg =
   | CaughtUp(Spliit.Group.Page)
   | EndSeen(Bool)
   | SearchDue(Text)
-  | ActiveRead { group: Text, active: Text }
+  | ActiveRead { group: Text, active: Text, habit: Option(Spliit.Split.Habit) }
   | IdMade(Text)
   | GroupMade(Spliit.Group.Page)
   | ExpenseMade(Spliit.Group.Page)
@@ -237,6 +275,13 @@ pub type ServerMsg =
   | Spoken(Spliit.Tongue.Tongue)
   | CopyShown(Bool)
   | UrlFound(Option(Recent))
+  | CameraStarted(Option(CameraFault))
+  | CodeRead(Text)
+  | GroupDeleted(Spliit.Group.Page)
+  | DeleteRefused
+  | GroupRestored(Spliit.Group.Page)
+  | RestoreRefused
+  | ToastOver(Int)
   | Nothing
 
 pub type Cmd =
@@ -249,6 +294,12 @@ pub type Cmd =
   | CatchUp(Text)
   | SaveGroup { group: Text, by: Text, input: Spliit.Group.GroupInput, active: Text }
   | SetActive { group: Text, active: Text }
+  | KeepHabit { group: Text, habit: Spliit.Split.Habit }
+  | DeleteGroup { group: Text, by: Text, name: Text }
+  | RestoreGroup { group: Text, by: Text }
+  | StartCamera
+  | ReadCode
+  | WaitForToast(Int)
   | ReadShelf
   | WriteShelf(Shelf)
   | ReadClock
@@ -355,7 +406,7 @@ fn with_draft(
     Some(page) => State {
       ..state,
       draft: match state.route {
-        Spliit.Routes.Route.CreateExpense { prefill, .. } => Some(Spliit.Draft.start(group: page.group, prefill: prefill, today: state.today, paid_by: actor(state), reimbursement: state.tongue.words.expense_form.reimbursement)),
+        Spliit.Routes.Route.CreateExpense { prefill, .. } => Some(with_habit(draft: Spliit.Draft.start(group: page.group, prefill: prefill, today: state.today, paid_by: actor(state), reimbursement: state.tongue.words.expense_form.reimbursement), habit: state.habit, route: state.route, digits: digits_of(state))),
         Spliit.Routes.Route.EditExpense { .. } => Option.map(named_expense(state), f: fn(e) => Spliit.Draft.of_expense(e, group: page.group)),
         Spliit.Routes.Route.Home | Spliit.Routes.Route.Groups | Spliit.Routes.Route.CreateGroup | Spliit.Routes.Route.Group { .. } | Spliit.Routes.Route.Missing(_) => None,
       },
@@ -400,6 +451,12 @@ pub fn init(
     origin: "",
     can_share: false,
     is_copied: false,
+    scan: Scan.Typing,
+    can_delete: start.can_delete,
+    delete_name: "",
+    toast: None,
+    toasts: 0,
+    habit: None,
     round: 0,
     active: "",
     next_id: "",
@@ -410,13 +467,50 @@ pub fn init(
     is_busy: false,
     has_failed: false,
   }
+  let told = if Spliit.Routes.group_id(start.route) != None && state.content == Content.NotFound {
+    not_found(state: state)
+  } else {
+    (state, [])
+  }
   (
-    with_figures(state: with_draft(state: state), is_new: false),
+    with_figures(state: with_draft(state: told.0), is_new: false),
     match start.page {
       Some(page) => [Cmd.MakeId, Cmd.ReadClock, Cmd.ReadActive(page.group)],
-      None => Array.concat([Cmd.MakeId, Cmd.ReadClock], ys: reads_for(start.route)),
+      None => Array.concat(Array.concat([Cmd.MakeId, Cmd.ReadClock], ys: reads_for(start.route)), ys: told.1),
     },
   )
+}
+
+fn tell(
+  state: State,
+  title: Text,
+  about: Text,
+  is_bad: Bool,
+) -> (State, Array(Cmd))
+= (State { ..state, toast: Some(Toast { key: state.toasts, title: title, about: about, is_bad: is_bad }), toasts: state.toasts + 1 }, [Cmd.WaitForToast(state.toasts)])
+
+fn not_found(
+  state: State,
+) -> (State, Array(Cmd))
+= tell(state: state, title: "", about: state.tongue.words.groups.not_found.text, is_bad: true)
+
+-- The saved way to split is for new expenses, not for a repayment.
+fn with_habit(
+  draft: Spliit.Draft.Draft,
+  habit: Option(Spliit.Split.Habit),
+  route: Spliit.Routes.Route,
+  digits: TautIntl.Show.Digits,
+) -> Spliit.Draft.Draft
+= match route {
+  Spliit.Routes.Route.CreateExpense { prefill, .. } => match habit {
+    Some(way) => if prefill == None {
+      Spliit.Draft.with_habit(draft, habit: way, digits: digits)
+    } else {
+      draft
+    },
+    None => draft,
+  },
+  Spliit.Routes.Route.Home | Spliit.Routes.Route.Groups | Spliit.Routes.Route.CreateGroup | Spliit.Routes.Route.Group { .. } | Spliit.Routes.Route.EditExpense { .. } | Spliit.Routes.Route.Missing(_) => draft,
 }
 
 -- The figures of the statistics: made here from a small group, or asked for. `is_new` asks again for those that are there.
@@ -707,6 +801,11 @@ fn go(
           } else {
             ""
           },
+          habit: if is_same {
+            state.habit
+          } else {
+            None
+          },
         },
       )
       with_figures(state: opened, is_new: true)
@@ -916,12 +1015,30 @@ fn send_expense(
     let checked = State { ..state, draft: Some(Spliit.Draft.Draft { ..draft, is_checked: true }) }
     let edited = Spliit.Routes.expense_id(state.route)
     match Spliit.Draft.read(draft, id: draft_id(state), digits: digits_of(state)) {
-      Some(input) => if state.is_busy {
-        (state, [])
-      } else if Text.is_empty(edited) {
-        (State { ..checked, is_busy: true, has_failed: false }, [Cmd.MakeExpense { group: page.group.id, by: actor(state), input: input }])
-      } else {
-        (State { ..checked, is_busy: true, has_failed: false }, [Cmd.ChangeExpense { group: page.group.id, by: actor(state), input: input }])
+      Some(input) => {
+        let habit = Spliit.Draft.habit_of(input)
+        let kept_habit = if draft.is_default {
+          [Cmd.KeepHabit { group: page.group.id, habit: habit }]
+        } else {
+          []
+        }
+        let next = State {
+          ..checked,
+          is_busy: true,
+          has_failed: false,
+          habit: if draft.is_default {
+            Some(habit)
+          } else {
+            state.habit
+          },
+        }
+        if state.is_busy {
+          (state, [])
+        } else if Text.is_empty(edited) {
+          (next, Array.concat(kept_habit, ys: [Cmd.MakeExpense { group: page.group.id, by: actor(state), input: input }]))
+        } else {
+          (next, Array.concat(kept_habit, ys: [Cmd.ChangeExpense { group: page.group.id, by: actor(state), input: input }]))
+        }
       },
       None => (checked, []),
     }
@@ -1026,7 +1143,7 @@ pub fn on_ui(
     ),
     UiMsg.WhoPicked(who) => (State { ..state, who: who }, []),
     UiMsg.WhoSent => (State { ..state, dialog: None }, set_active(state: state, active: state.who)),
-    UiMsg.MenuOpened(menu) => (State { ..state, menu: menu, is_url_wrong: false }, []),
+    UiMsg.MenuOpened(menu) => (State { ..state, menu: menu, is_url_wrong: false, scan: Scan.Typing, delete_name: "" }, []),
     UiMsg.TongueChosen(code) => (
       State { ..state, menu: "" },
       if code == state.tongue.code {
@@ -1042,7 +1159,47 @@ pub fn on_ui(
     UiMsg.CodeSaved => (state, [Cmd.SaveCode(Option.with_default(Option.map(page_of(state), f: fn(page) => page.group.name), default: ""))]),
     UiMsg.Starred(id) => shelve(state: state, change: fn(shelf) => starred(shelf, id: id)),
     UiMsg.Archived(id) => shelve(state: state, change: fn(shelf) => archived(shelf, id: id)),
-    UiMsg.Forgotten(id) => shelve(state: state, change: fn(shelf) => without(shelf, ids: [id])),
+    UiMsg.Forgotten(id) => {
+      let gone = shelve(state: state, change: fn(shelf) => without(shelf, ids: [id]))
+      let words = state.tongue.words.groups.recent_removed_toast
+      let told = tell(state: gone.0, title: words.title, about: words.description, is_bad: false)
+      (told.0, Array.concat(gone.1, ys: told.1))
+    },
+    UiMsg.ToastClosed => (State { ..state, toast: None }, []),
+    UiMsg.ScanPicked { is_on } => (
+      State {
+        ..state,
+        is_url_wrong: false,
+        scan: if is_on {
+          Scan.Waiting
+        } else {
+          Scan.Typing
+        },
+      },
+      [],
+    ),
+    UiMsg.CameraAsked => if state.scan == Scan.Starting {
+      (state, [])
+    } else {
+      (State { ..state, is_url_wrong: false, scan: Scan.Starting }, [Cmd.StartCamera])
+    },
+    UiMsg.DeleteNameTyped(name) => (State { ..state, delete_name: name }, []),
+    UiMsg.GroupDeleteSent => match page_of(state) {
+      Some(page) => if state.is_busy || state.delete_name != page.group.name {
+        (state, [])
+      } else {
+        (State { ..state, is_busy: true }, [Cmd.DeleteGroup { group: page.group.id, by: actor(state), name: state.delete_name }])
+      },
+      None => (state, []),
+    },
+    UiMsg.RestoreAsked => match page_of(state) {
+      Some(page) => if state.is_busy {
+        (state, [])
+      } else {
+        (State { ..state, is_busy: true }, [Cmd.RestoreGroup { group: page.group.id, by: actor(state) }])
+      },
+      None => (state, []),
+    },
     UiMsg.UrlTyped(url) => (State { ..state, url: url, is_url_wrong: false }, []),
     UiMsg.UrlSent => if state.is_busy {
       (state, [])
@@ -1241,7 +1398,7 @@ pub fn on_server(
   } else {
     match page {
       Some(found) => arrived(state: state, page: found),
-      None => (State { ..state, content: Content.NotFound, wanted: None }, []),
+      None => not_found(state: State { ..state, content: Content.NotFound, wanted: None }),
     }
   },
   ServerMsg.LoadFailed(id) => (
@@ -1295,10 +1452,11 @@ pub fn on_server(
   } else {
     (state, [])
   },
-  ServerMsg.ActiveRead { group, active } => if Spliit.Routes.group_id(state.route) != Some(group) {
+  ServerMsg.ActiveRead { group, active, habit } => if Spliit.Routes.group_id(state.route) != Some(group) {
     (state, [])
   } else {
-    let known = State { ..state, active: active }
+    let known = State { ..state, active: active, habit: habit }
+    let is_first = state.habit == None
     (
       State {
         ..known,
@@ -1318,15 +1476,62 @@ pub fn on_server(
         },
         draft: Option.map(
           state.draft,
-          f: fn(d) => if Text.is_empty(d.paid_by) && Text.is_empty(state.active) {
-            Spliit.Draft.Draft { ..d, paid_by: actor(known) }
-          } else {
-            d
+          f: fn(d) => {
+            let ready = if is_first && !d.is_split_checked {
+              with_habit(draft: d, habit: habit, route: state.route, digits: digits_of(state))
+            } else {
+              d
+            }
+            if Text.is_empty(d.paid_by) && Text.is_empty(state.active) {
+              Spliit.Draft.Draft { ..ready, paid_by: actor(known) }
+            } else {
+              ready
+            }
           },
         ),
       },
       [],
     )
+  },
+  ServerMsg.ToastOver(key) => match state.toast {
+    Some(toast) => if toast.key == key {
+      (State { ..state, toast: None }, [])
+    } else {
+      (state, [])
+    },
+    None => (state, []),
+  },
+  -- The window may have closed in the meantime. Then the camera is off already.
+  ServerMsg.CameraStarted(fault) => if state.scan != Scan.Starting {
+    (state, [])
+  } else {
+    match fault {
+      Some(why) => (State { ..state, scan: Scan.NoCamera(why) }, []),
+      None => (State { ..state, scan: Scan.Looking }, [Cmd.ReadCode]),
+    }
+  },
+  ServerMsg.CodeRead(url) => if state.scan != Scan.Looking || Text.is_empty(url) {
+    (state, [])
+  } else {
+    (State { ..state, scan: Scan.Typing, is_busy: true }, [Cmd.FindGroup(url)])
+  },
+  ServerMsg.GroupDeleted(page) => if Spliit.Routes.group_id(state.route) == Some(page.group.id) {
+    (State { ..state, route: Spliit.Routes.Route.Group { id: page.group.id, tab: Spliit.Routes.Tab.Expenses }, content: Content.Shown(page), menu: "", delete_name: "", is_busy: false, log: None }, [])
+  } else {
+    (state, [])
+  },
+  ServerMsg.DeleteRefused => {
+    let words = state.tongue.words.delete_group_button.error_toast
+    tell(state: State { ..state, is_busy: false }, title: words.title, about: words.description, is_bad: true)
+  },
+  ServerMsg.GroupRestored(page) => if Spliit.Routes.group_id(state.route) == Some(page.group.id) {
+    (with_figures(state: State { ..state, content: Content.Shown(kept(state, page: page)), is_busy: false }, is_new: false), [])
+  } else {
+    (state, [])
+  },
+  ServerMsg.RestoreRefused => {
+    let words = state.tongue.words.delete_group_notice.error_toast
+    tell(state: State { ..state, is_busy: false }, title: words.title, about: words.description, is_bad: true)
   },
   ServerMsg.IdMade(id) => (State { ..state, next_id: id }, []),
   ServerMsg.GroupMade(page) => made(state: state, page: page),

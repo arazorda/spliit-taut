@@ -145,6 +145,42 @@ pub fn of_expense(
   Draft { title: expense.title, day: Spliit.Day.iso(expense.day), category: expense.category, amount: Spliit.Money.plain(expense.amount, digits: digits), paid_by: expense.paid_by, is_reimbursement: expense.is_reimbursement, notes: expense.notes, repeat: expense.repeat, home: group.currency_code, currency: original.currency, paid: paid, rate: original.rate, is_custom: original.amount != 0, rows: rows, mode: expense.mode, is_advanced: expense.mode != Spliit.Split.SplitMode.Evenly, is_default: false, is_checked: false, is_split_checked: false }
 }
 
+-- Starts a new expense the way that was saved. A habit that names somebody who left the group counts no more.
+pub fn with_habit(
+  _ draft: Draft,
+  habit: Spliit.Split.Habit,
+  digits: TautIntl.Show.Digits,
+) -> Draft
+= if Array.any(habit.paid_for, fn(s) => !Array.any(draft.rows, fn(r) => r.participant == s.participant)) {
+  draft
+} else {
+  let rows = if Array.len(habit.paid_for) == 0 {
+    draft.rows
+  } else {
+    Array.map(
+      draft.rows,
+      fn(r) => match Array.find(habit.paid_for, fn(s) => s.participant == r.participant) {
+        Some(share) => Row { ..r, is_on: true, raw: raw_of(share: share, mode: habit.mode, digits: digits) },
+        None => Row { ..r, is_on: false },
+      },
+    )
+  }
+  shared_out(draft: Draft { ..draft, mode: habit.mode, rows: rows, is_advanced: habit.mode != Spliit.Split.SplitMode.Evenly }, digits: digits)
+}
+
+-- What to save for the next expenses. Amounts differ each time, so only the mode stays.
+pub fn habit_of(
+  _ input: Spliit.Group.ExpenseInput,
+) -> Spliit.Split.Habit
+= Spliit.Split.Habit {
+  mode: input.mode,
+  paid_for: if input.mode == Spliit.Split.SplitMode.ByAmount {
+    []
+  } else {
+    input.paid_for
+  },
+}
+
 pub fn is_income(
   _ draft: Draft,
 ) -> Bool
@@ -739,6 +775,18 @@ test "percentages" = {
   let halves = with_row(with_mode(with_amount(sample(), raw: "10", digits: 2), mode: Spliit.Split.SplitMode.ByPercentage, digits: 2), participant: "c", is_on: false, digits: 2)
   let typed = with_share(with_share(halves, participant: "a", raw: "66.67", digits: 2), participant: "b", raw: "33.33", digits: 2)
   Array.len(faults(halves, digits: 2)) == 1 && Array.len(faults(typed, digits: 2)) == 0 && preview(typed, id: "", participant: "a", digits: 2) == 667
+}
+
+test "a saved way to split" = {
+  let halves = Spliit.Split.Habit { mode: Spliit.Split.SplitMode.ByPercentage, paid_for: [Spliit.Split.Share { participant: "a", shares: 6_000 }, Spliit.Split.Share { participant: "b", shares: 4_000 }] }
+  let started = with_amount(with_habit(sample(), habit: halves, digits: 2), raw: "10", digits: 2)
+  let is_same = match read(started, id: "e", digits: 2) {
+    Some(input) => habit_of(input) == halves,
+    None => false,
+  }
+  let by_amount = with_habit(sample(), habit: Spliit.Split.Habit { mode: Spliit.Split.SplitMode.ByAmount, paid_for: [] }, digits: 2)
+  let gone = with_habit(sample(), habit: Spliit.Split.Habit { ..halves, paid_for: [Spliit.Split.Share { participant: "z", shares: 10_000 }] }, digits: 2)
+  raws(started) == ["60", "40", "1"] && is_same && raws(with_amount(by_amount, raw: "9", digits: 2)) == ["3.00", "3.00", "3.00"] && gone == sample()
 }
 
 test "an income is no reimbursement" = {

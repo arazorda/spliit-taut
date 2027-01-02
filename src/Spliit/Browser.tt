@@ -48,6 +48,46 @@ foreign fn Page.listenForKeys() -> Unit
   access write
   idempotent true
 
+foreign fn Page.toastOver(
+  key: Int,
+) -> Unit
+  uses { Host, Async }
+  via Promise
+  cancel none
+  access read
+  idempotent true
+
+foreign fn Page.startCamera() -> Text
+  uses { Host, Async, Write }
+  via Promise
+  cancel none
+  access write
+  idempotent true
+
+foreign fn Page.readCode() -> Text
+  uses { Host, Async }
+  via Promise
+  cancel none
+  access read
+  idempotent true
+
+-- Ends when the message has been on the screen for 5 seconds, or is gone. The time stops while the pointer is on it.
+pub fn wait_for_toast(
+  _ key: Int,
+) -> Unit
+  uses { Host, Async }
+= Page.toastOver(key: key).await
+
+-- Shows the camera in the `video` with the id "camera". The answer is "", or the name of the error.
+pub fn start_camera() -> Text
+  uses { Host, Async, Write }
+= Page.startCamera().await
+
+-- Waits for a QR code in front of the camera. The answer is "" when the video has gone. Then the camera is off.
+pub fn read_code() -> Text
+  uses { Host, Async }
+= Page.readCode().await
+
 pub fn origin() -> Text
   uses { Host }
 = Page.origin()

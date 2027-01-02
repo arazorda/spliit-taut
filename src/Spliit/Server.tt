@@ -2,6 +2,7 @@ module Spliit.Server
 realm server
 
 import Core.Array
+import Core.Bytes
 import Core.Option
 import Core.Text
 import Core.Time
@@ -18,7 +19,10 @@ import Spliit.Store
 import Spliit.Tables
 import Spliit.Tongue
 import Std.Clock
+import Std.Config
+import Std.Crypto
 import Std.Host.Server
+import Std.Http
 import Std.HttpServer
 import Std.Log
 import Std.Random
@@ -84,6 +88,29 @@ fn page_of(
   None => fail Spliit.Api.Refused.Unknown,
 }
 
+-- Keeps what the next page needs. This page has it already, so it does not matter when that fails.
+fn keep(
+  body: fn() -> Unit fails Std.Sql.SqlError uses { Std.SqlAsync.AsyncDb, Async, Write },
+) -> Unit
+  uses { Host, Async, Write }
+= try {
+  on_db(body: fn() => body().await?).await?
+} catch {
+  Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => {},
+}
+
+fn keeping(
+  _ found: Spliit.Store.Found,
+) -> Spliit.Group.Page
+  uses { Host, Async, Write }
+= {
+  match found.to_keep {
+    None => {},
+    Some(version) => keep(body: fn() => Spliit.Store.keep_balances(group_id: found.page.group.id, version: version, kept: found.page.balances).await?).await,
+  }
+  found.page
+}
+
 -- The page of a group, with every repeated expense whose day has come.
 fn current(
   id: Text,
@@ -92,19 +119,20 @@ fn current(
   fails Spliit.Api.Refused
   uses { Host, Async, Write }
 = {
-  let found = on_db(body: fn() => Spliit.Store.page(id: id, expense_id: expense).await?).await?
+  let first = on_db(body: fn() => Spliit.Store.page(id: id, expense_id: expense).await?).await?
+  let found = if Option.with_default(Option.map(first, f: fn(f) => f.page.is_due), default: false) {
+    on_db(
+      body: fn() => {
+        Spliit.Store.catch_up(group_id: id).await?
+        Spliit.Store.page(id: id, expense_id: expense).await?
+      },
+    ).await?
+  } else {
+    first
+  }
   match found {
     None => None,
-    Some(page) => if page.is_due {
-      on_db(
-        body: fn() => {
-          Spliit.Store.catch_up(group_id: id).await?
-          Spliit.Store.page(id: id, expense_id: expense).await?
-        },
-      ).await?
-    } else {
-      found
-    },
+    Some(f) => Some(keeping(f).await),
   }
 }
 
@@ -143,7 +171,7 @@ pub remote fn group_page(
 ) -> Option(Spliit.Group.Page)
   fails { Spliit.Api.Refused }
   uses { Async, Host }
-= on_db(body: fn() => Spliit.Store.page(id: id, expense_id: expense).await?).await?
+= Option.map(on_db(body: fn() => Spliit.Store.page(id: id, expense_id: expense).await?).await?, f: fn(found) => found.page)
 
 pub remote fn more_expenses(
   group: Text,
@@ -189,6 +217,53 @@ pub remote fn update_group(
   page_after(group: group, is_done: on_db(body: fn() => Spliit.Store.change_group(id: group, by: by, ids: ids, input: input).await?).await?).await?
 }
 
+-- What the one who runs this site allows, in the environment.
+@derive(ConfigSchema)
+struct Settings {
+  enable_group_deletion: Option(Text),
+  cron_secret: Option(Text),
+}
+
+fn settings() -> Settings
+  uses { Host }
+= match with_layer(Std.Config.LiveConfig, fn() => Std.Config.load(schema: Settings.config_schema)) {
+  Ok(found) => found,
+  Fail(_why) => Settings { enable_group_deletion: None, cron_secret: None },
+}
+
+pub fn can_delete() -> Bool
+  uses { Host }
+= match Text.to_lower_ascii(Text.trim(Option.with_default(settings().enable_group_deletion, default: ""))) {
+  "true" | "yes" | "1" | "on" => true,
+  _ => false,
+}
+
+pub fn cron_secret() -> Text
+  uses { Host }
+= Text.trim(Option.with_default(settings().cron_secret, default: ""))
+
+pub remote fn delete_group(
+  group: Text,
+  by: Text,
+  name: Text,
+) -> Spliit.Group.Page
+  fails { Spliit.Api.Refused }
+  uses { Async, Host, Write }
+= if can_delete() {
+  page_after(group: group, is_done: on_db(body: fn() => Spliit.Store.plan_deletion(id: group, by: by, name: name).await?).await?).await?
+} else {
+  fail Spliit.Api.Refused.Invalid
+}
+
+-- This works too when deleting is no longer allowed.
+pub remote fn restore_group(
+  group: Text,
+  by: Text,
+) -> Spliit.Group.Page
+  fails { Spliit.Api.Refused }
+  uses { Async, Host, Write }
+= page_after(group: group, is_done: on_db(body: fn() => Spliit.Store.restore(id: group, by: by).await?).await?).await?
+
 pub remote fn group_cards(
   seen: Array(Spliit.Group.Seen),
 ) -> Array(Spliit.Group.Card)
@@ -214,21 +289,19 @@ pub remote fn activities(
   on_db(body: fn() => Spliit.Store.activities(group_id: group, offset: offset).await?).await?
 }
 
-fn figures_in(
-  group: Text,
-  range: Spliit.Stats.Range,
-) -> Spliit.Stats.Figures
-  fails Spliit.Api.Refused
-  uses { Host, Async }
-= on_db(body: fn() => Spliit.Stats.figures(Spliit.Store.spending(group_id: group, range: range).await?, range: range, repeating: Spliit.Store.repeating(group_id: group).await?)).await?
-
 pub remote fn group_figures(
   group: Text,
   range: Spliit.Stats.Range,
 ) -> Spliit.Stats.Figures
   fails { Spliit.Api.Refused }
   uses { Async, Host }
-= figures_in(group: group, range: range).await?
+= on_db(
+  body: fn() => if range == Spliit.Stats.always {
+    Spliit.Store.figures(group_id: group).await?.0
+  } else {
+    Spliit.Stats.figures(Spliit.Store.spending(group_id: group, range: range).await?, range: range, repeating: Spliit.Store.repeating(group_id: group).await?)
+  },
+).await?
 
 pub remote fn picked_expenses(
   group: Text,
@@ -312,7 +385,7 @@ pub remote fn delete_expense(
 }
 
 pub export fn taut_get_routes() -> Array(Std.HttpServer.GetRoute)
-= [Std.HttpServer.GetRoute.Raw { path: "/groups/{id}/expenses/export/json", handler: "json_file" }, Std.HttpServer.GetRoute.Raw { path: "/groups/{id}/expenses/export/csv", handler: "csv_file" }, Std.HttpServer.GetRoute.App { path: "/*", handler: "site_page", app: "Spliit.Client.Site" }]
+= [Std.HttpServer.GetRoute.Raw { path: "/api/cron/purge-deleted-groups", handler: "purge" }, Std.HttpServer.GetRoute.Raw { path: "/groups/{id}/expenses/export/json", handler: "json_file" }, Std.HttpServer.GetRoute.Raw { path: "/groups/{id}/expenses/export/csv", handler: "csv_file" }, Std.HttpServer.GetRoute.App { path: "/*", handler: "site_page", app: "Spliit.Client.Site" }]
 
 fn today() -> Spliit.Day.Day
   uses { Host }
@@ -365,6 +438,51 @@ pub export fn csv_file(
   Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => broken_file(),
 }
 
+@derive(Schema)
+struct Purged {
+  purgedGroupIds: Array(Text),
+  failedGroupIds: Array(Text),
+}
+
+fn only_status(
+  _ status: Int,
+) -> Std.HttpServer.TextResponse
+= Std.HttpServer.TextResponse { status: status, headers: [], body: "" }
+
+-- Removes the groups whose 30 days are over. Something has to call this every day, with the secret:
+--   curl -H "Authorization: Bearer $CRON_SECRET" <origin>/api/cron/purge-deleted-groups
+pub export fn purge(
+  request: Std.HttpServer.PageRequest,
+) -> Std.HttpServer.TextResponse
+  uses { Host, Async, Write }
+= {
+  let secret = cron_secret()
+  let given = match Array.find(request.headers, fn(h) => h.name == "authorization") {
+    Some(found) => found.value,
+    None => "",
+  }
+  if Text.is_empty(secret) {
+    only_status(404)
+  } else if !Std.Crypto.equal_constant_time(a: Core.Bytes.from_utf8(s: given), b: Core.Bytes.from_utf8(s: "Bearer " ++ secret)) {
+    only_status(401)
+  } else {
+    try {
+      let done = on_db(body: fn() => Spliit.Store.purge().await?).await?
+      Std.HttpServer.TextResponse {
+        status: if Array.len(done.1) > 0 {
+          500
+        } else {
+          200
+        },
+        headers: [Std.HttpServer.Field { name: "Content-Type", value: "application/json" }, Std.HttpServer.Field { name: "Cache-Control", value: "no-store" }],
+        body: Std.Http.encode_json(schema: Purged.schema, value: Purged { purgedGroupIds: done.0, failedGroupIds: done.1 }),
+      }
+    } catch {
+      Spliit.Api.Refused.Unknown | Spliit.Api.Refused.Invalid | Spliit.Api.Refused.Unavailable => broken_file(),
+    }
+  }
+}
+
 -- The entries that the page shows at once when it opens on the activity.
 fn log_for(
   route: Spliit.Routes.Route,
@@ -384,9 +502,14 @@ fn figures_for(
   page: Spliit.Group.Page,
 ) -> Option(Spliit.Stats.Figures)
   fails Spliit.Api.Refused
-  uses { Host, Async }
+  uses { Host, Async, Write }
 = if Spliit.Routes.is_stats(route) && !Spliit.Stats.is_local(page) {
-  Some(figures_in(group: page.group.id, range: Spliit.Stats.always).await?)
+  let found = on_db(body: fn() => Spliit.Store.figures(group_id: page.group.id).await?).await?
+  match found.1 {
+    None => {},
+    Some(version) => keep(body: fn() => Spliit.Store.keep_figures(group_id: page.group.id, version: version, kept: found.0).await?).await,
+  }
+  Some(found.0)
 } else {
   None
 }
@@ -398,7 +521,7 @@ pub export fn site_page(
 = {
   let query = Array.map(request.query, fn(field) => (field.name, field.value))
   let route = Option.with_default(Spliit.Routes.parse(url: Std.Ui.Router.UrlPath { path: request.path, query: query, hash: "" }), default: Spliit.Routes.Route.Missing(request.path))
-  let start = Spliit.Machine.Start { route: route, tongue: tongue_for(request), today: today(), page: None, log: None, figures: None, is_broken: false }
+  let start = Spliit.Machine.Start { route: route, tongue: tongue_for(request), can_delete: can_delete(), today: today(), page: None, log: None, figures: None, is_broken: false }
   match Spliit.Routes.group_id(route) {
     None => match route {
       Spliit.Routes.Route.Missing(_) => Std.HttpServer.AppPage.Missing(start),

@@ -160,7 +160,7 @@ ${categories.slice(1).map((c) => `  ${c.id} => Spliit.Icon.Icon.${iconOf.get(`${
 
 // --- Icons -------------------------------------------------------------------------------------------------------
 
-const LUCIDE = ["Pencil", "Calendar", "Users", "Link", "Receipt", "Scale", "Info", "BarChart3", "Activity", "Settings", "Share", "Plus", "Download", "Search", "XCircle", "ChevronRight", "ChevronDown", "ChevronUp", "Check", "Save", "Trash2", "Loader2", "Copy", "Star", "Archive", "Link2", "QrCode", "X", "MoreHorizontal", "FileDown", "FileJson", "ChartBarStacked", "ChartColumnStacked", "FerrisWheel", "Utensils", "Home", "HandHelping", "Bus", "PlugZap"];
+const LUCIDE = ["Pencil", "Calendar", "Users", "Link", "Receipt", "Scale", "Info", "BarChart3", "Activity", "Settings", "Share", "Plus", "Download", "Search", "XCircle", "ChevronRight", "ChevronDown", "ChevronUp", "Check", "Save", "Trash2", "Loader2", "Copy", "Star", "Archive", "Link2", "QrCode", "X", "MoreHorizontal", "FileDown", "FileJson", "ChartBarStacked", "ChartColumnStacked", "FerrisWheel", "Utensils", "Home", "HandHelping", "Bus", "PlugZap", "Camera"];
 const RADIX = ["StarFilledIcon", "SunIcon", "MoonIcon", "GitHubLogoIcon"];
 const names = [...new Set([...LUCIDE, ...iconOf.values()])].sort();
 const radixSource = read("node_modules/@radix-ui/react-icons/dist/react-icons.esm.js");

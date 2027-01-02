@@ -158,4 +158,37 @@ pub let all: Array(Std.Sql.Migration) = [
     \\CREATE INDEX IF NOT EXISTS document_expense ON "ExpenseDocument" ("expenseId");
     ,
   },
+  -- The balances and the statistics of a group, so that no page has to add up all its expenses. They count while the
+  -- number beside them is `version`. Every change to an expense raises that, also one that the original makes.
+  Std.Sql.Migration {
+    version: 3,
+    name: "kept",
+    sql: \\CREATE TABLE taut_kept ("groupId" text PRIMARY KEY, version bigint NOT NULL, balances_of bigint, balances text, figures_of bigint, figures text);
+    \\CREATE FUNCTION taut_expenses_changed() RETURNS trigger LANGUAGE plpgsql AS $body$ BEGIN
+    \\IF TG_OP = 'TRUNCATE' THEN
+    \\  UPDATE taut_kept SET version = version + 1;
+    \\ELSIF TG_TABLE_NAME = 'Expense' THEN
+    \\  INSERT INTO taut_kept AS b ("groupId", version) SELECT DISTINCT g.id, 1 FROM changed JOIN "Group" g ON g.id = changed."groupId" ORDER BY 1 ON CONFLICT ("groupId") DO UPDATE SET version = b.version + 1;
+    \\ELSE
+    \\  INSERT INTO taut_kept AS b ("groupId", version) SELECT DISTINCT e."groupId", 1 FROM changed JOIN "Expense" e ON e.id = changed."expenseId" ORDER BY 1 ON CONFLICT ("groupId") DO UPDATE SET version = b.version + 1;
+    \\END IF;
+    \\RETURN NULL;
+    \\END $body$;
+    \\CREATE TRIGGER taut_expense_added AFTER INSERT ON "Expense" REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION taut_expenses_changed();
+    \\CREATE TRIGGER taut_expense_removed AFTER DELETE ON "Expense" REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION taut_expenses_changed();
+    \\CREATE TRIGGER taut_expense_changed AFTER UPDATE ON "Expense" REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION taut_expenses_changed();
+    \\CREATE TRIGGER taut_expense_moved AFTER UPDATE ON "Expense" REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION taut_expenses_changed();
+    \\CREATE TRIGGER taut_expense_cleared AFTER TRUNCATE ON "Expense" FOR EACH STATEMENT EXECUTE FUNCTION taut_expenses_changed();
+    \\CREATE TRIGGER taut_share_added AFTER INSERT ON "ExpensePaidFor" REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION taut_expenses_changed();
+    \\CREATE TRIGGER taut_share_removed AFTER DELETE ON "ExpensePaidFor" REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION taut_expenses_changed();
+    \\CREATE TRIGGER taut_share_changed AFTER UPDATE ON "ExpensePaidFor" REFERENCING NEW TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION taut_expenses_changed();
+    \\CREATE TRIGGER taut_share_moved AFTER UPDATE ON "ExpensePaidFor" REFERENCING OLD TABLE AS changed FOR EACH STATEMENT EXECUTE FUNCTION taut_expenses_changed();
+    \\CREATE TRIGGER taut_share_cleared AFTER TRUNCATE ON "ExpensePaidFor" FOR EACH STATEMENT EXECUTE FUNCTION taut_expenses_changed();
+    \\CREATE FUNCTION taut_group_removed() RETURNS trigger LANGUAGE plpgsql AS $body$ BEGIN
+    \\DELETE FROM taut_kept USING gone WHERE "groupId" = gone.id;
+    \\RETURN NULL;
+    \\END $body$;
+    \\CREATE TRIGGER taut_group_removed AFTER DELETE ON "Group" REFERENCING OLD TABLE AS gone FOR EACH STATEMENT EXECUTE FUNCTION taut_group_removed();
+    ,
+  },
 ]

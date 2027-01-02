@@ -276,6 +276,46 @@ pub view popup(
   }
 }
 
+-- A message in the corner.
+pub view message(
+  toast: Spliit.Machine.Toast,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive, Embedded } = {
+  div(class: "fixed top-0 z-[100] flex max-h-screen w-full flex-col-reverse p-4 sm:bottom-0 sm:right-0 sm:top-auto sm:flex-col md:max-w-[420px] pointer-events-none") {
+    div(
+      id: "toast-" ++ Int.to_text(toast.key),
+      role: "status",
+      class: if toast.is_bad {
+        "destructive group pointer-events-auto relative flex w-full items-center justify-between space-x-4 overflow-hidden rounded-md border p-6 pr-8 shadow-lg animate-in slide-in-from-top-full sm:slide-in-from-bottom-full border-destructive bg-destructive text-destructive-foreground"
+      } else {
+        "group pointer-events-auto relative flex w-full items-center justify-between space-x-4 overflow-hidden rounded-md border p-6 pr-8 shadow-lg animate-in slide-in-from-top-full sm:slide-in-from-bottom-full bg-background text-foreground"
+      },
+    ) {
+      div(class: "grid gap-1") {
+        if !Text.is_empty(toast.title) {
+          div(class: "text-sm font-semibold") {
+            text(toast.title)
+          }
+        }
+        div(class: "text-sm opacity-90") {
+          text(toast.about)
+        }
+      }
+      button(
+        kind: Button,
+        aria_label: "Close",
+        on_click: Spliit.Machine.UiMsg.ToastClosed,
+        class: if toast.is_bad {
+          "absolute right-2 top-2 rounded-md p-1 opacity-0 transition-opacity focus:opacity-100 focus:outline-none focus:ring-2 group-hover:opacity-100 text-red-300 hover:text-red-50 focus:ring-red-400 focus:ring-offset-red-600"
+        } else {
+          "absolute right-2 top-2 rounded-md p-1 opacity-0 transition-opacity focus:opacity-100 focus:outline-none focus:ring-2 group-hover:opacity-100 text-foreground/50 hover:text-foreground"
+        },
+      ) {
+        Spliit.Icon.icon(of: Spliit.Icon.Icon.X, look: ClassList.of("h-4 w-4"))
+      }
+    }
+  }
+}
+
 pub let menu_item: ClassList = ClassList.of("relative flex w-full cursor-default select-none items-center rounded-sm px-2 py-1.5 text-sm outline-none transition-colors hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground")
 
 pub view card_head(

@@ -83,6 +83,24 @@ pub remote fn update_group(
   uses { Async, Write }
   auth public
 
+-- The group goes in 30 days. `name` must be its name, as a confirmation.
+pub remote fn delete_group(
+  group: Text,
+  by: Text,
+  name: Text,
+) -> Spliit.Group.Page
+  fails { Refused }
+  uses { Async, Write }
+  auth public
+
+pub remote fn restore_group(
+  group: Text,
+  by: Text,
+) -> Spliit.Group.Page
+  fails { Refused }
+  uses { Async, Write }
+  auth public
+
 -- The groups that are still there, at most `Spliit.Group.most_cards` of them.
 pub remote fn group_cards(
   seen: Array(Spliit.Group.Seen),

@@ -2,10 +2,13 @@ module Spliit.GroupForm
 realm shared
 
 import Core.Array
+import Spliit.Day
+import Core.Text
 import Core.Int
 import Core.Option
 import Spliit.Tongue
 import Spliit.Group
+import Spliit.Rich
 import Spliit.Icon
 import Spliit.Machine
 import Spliit.Picker
@@ -246,6 +249,82 @@ view form_of(
       if state.group_draft.group == "" {
         a(class: Spliit.Ui.ghost, href: Url.parse("/groups")) {
           text(state.tongue.words.group_form.settings.cancel)
+        }
+      }
+    }
+  }
+}
+
+-- Beside the form, because its own form cannot be inside that.
+pub view delete_card(
+  state: Spliit.Machine.State,
+  group: Spliit.Group.Group,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Form, Label, Embedded } = {
+  div(class: "rounded-lg border bg-card text-card-foreground shadow-sm mt-2 border-red-700") {
+    div(class: "flex flex-col space-y-1.5 p-6") {
+      h3(class: "text-2xl font-semibold leading-none tracking-tight text-red-700") {
+        text(state.tongue.words.group_form.delete.title)
+      }
+      Spliit.Ui.hint(words: state.tongue.words.group_form.delete.description)
+    }
+    div(class: "p-6 pt-0") {
+      div(class: "relative inline-block") {
+        button(kind: Button, title: state.tongue.words.delete_group_button.title, aria_haspopup: "dialog", class: Spliit.Ui.destructive, on_click: Spliit.Machine.UiMsg.MenuOpened("delete")) {
+          Spliit.Icon.icon(of: Spliit.Icon.Icon.Trash2, look: ClassList.of("w-4 h-4 mr-2"))
+          text(state.tongue.words.delete_group_button.title)
+        }
+        if state.menu == "delete" {
+          Spliit.Ui.popup(look: ClassList.of("popup-start w-72 p-4"), body: confirmation(state: state, group: group))
+        }
+      }
+    }
+  }
+}
+
+view confirmation(
+  state: Spliit.Machine.State,
+  group: Spliit.Group.Group,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Interactive, Form, Label, Embedded } = {
+  let w = state.tongue.words.delete_group_button
+  form(class: "[&_p]:text-sm flex flex-col gap-3", on_submit: Spliit.Machine.UiMsg.GroupDeleteSent) {
+    p() {
+      text(w.description)
+    }
+    input(autofocus: true, class: "flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2", aria_label: w.group_name_field, placeholder: w.group_name_field ++ " (" ++ group.name ++ ")", value: state.delete_name, on_input: Spliit.Machine.UiMsg.DeleteNameTyped)
+    button(kind: Submit, class: ClassList.join(Spliit.Ui.destructive, ClassList.of("w-full")), disabled: state.is_busy || state.delete_name != group.name) {
+      if state.is_busy {
+        Spliit.Icon.icon(of: Spliit.Icon.Icon.Loader2, look: ClassList.of("w-4 h-4 mr-2 animate-spin"))
+      }
+      text(w.title)
+    }
+  }
+}
+
+pub view deletion_notice(
+  state: Spliit.Machine.State,
+  deletion: Spliit.Group.Deletion,
+) -> View(Spliit.Machine.UiMsg) content { Flow, Phrasing, Heading, Interactive, Embedded } = {
+  let w = state.tongue.words.delete_group_notice
+  div(class: "rounded-lg border bg-card text-card-foreground shadow-sm border-red-700") {
+    div(class: "flex flex-col space-y-1.5 p-6") {
+      h3(class: "text-2xl font-semibold leading-none tracking-tight text-red-700") {
+        text(w.title)
+      }
+      Spliit.Ui.hint(
+        words: if deletion.can_restore {
+          Spliit.Rich.fill(w.description, name: "date", value: Spliit.Day.show_long(deletion.at, zone: state.zone, locale: state.tongue.code))
+        } else {
+          w.past_deadline
+        },
+      )
+    }
+    if deletion.can_restore {
+      div(class: "p-6 pt-0") {
+        button(kind: Button, class: Spliit.Ui.destructive, disabled: state.is_busy, on_click: Spliit.Machine.UiMsg.RestoreAsked) {
+          if state.is_busy {
+            Spliit.Icon.icon(of: Spliit.Icon.Icon.Loader2, look: ClassList.of("w-4 h-4 mr-2 animate-spin"))
+          }
+          text(w.restore)
         }
       }
     }

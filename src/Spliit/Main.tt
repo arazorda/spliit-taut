@@ -34,6 +34,8 @@ pub export fn main() -> Outcome(Std.HttpServer.RunningServer, Text)
     let origin = Option.with_default(env.origin, default: "http://localhost:" ++ Int.to_text(port))
     if port < 0 || port > 65535 {
       Fail("PORT is out of range")
+    } else if Spliit.Server.can_delete() && Text.is_empty(Spliit.Server.cron_secret()) {
+      Fail("ENABLE_GROUP_DELETION needs CRON_SECRET, and a daily call to /api/cron/purge-deleted-groups")
     } else {
       match TautPg.Driver.register_pool_from_url(key: Spliit.Server.pool, url: env.database_url, max_conns: Option.with_default(env.database_connections, default: 10)).await {
         Ok(_open) => if Spliit.Server.prepare().await {

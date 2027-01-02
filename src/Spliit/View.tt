@@ -39,6 +39,12 @@ pub view app(
           Spliit.GroupPage.heading(state: state, id: id, name: Option.map(Spliit.Machine.page_of(state), f: fn(p) => p.group.name))
           match Spliit.Machine.page_of(state) {
             Some(shown) => {
+              match shown.deletion {
+                Some(deletion) => {
+                  Spliit.GroupForm.deletion_notice(state: state, deletion: deletion)
+                },
+                None => {},
+              }
               inside(state: state, page: shown)
             },
             None => {},
@@ -48,6 +54,12 @@ pub view app(
     }
   }
   Spliit.Shell.bottom(t: state.tongue)
+  match state.toast {
+    Some(toast) => {
+      Spliit.Ui.message(toast: toast)
+    },
+    None => {},
+  }
 }
 
 view inside(
@@ -77,6 +89,9 @@ view inside(
         },
         Spliit.Routes.Tab.Settings => {
           Spliit.GroupForm.group_form(state: state)
+          if state.can_delete && page.deletion == None {
+            Spliit.GroupForm.delete_card(state: state, group: page.group)
+          }
         },
         Spliit.Routes.Tab.Stats => {
           Spliit.StatsPage.stats_page(state: state, group: page.group)

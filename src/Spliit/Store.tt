@@ -3,6 +3,8 @@ module Spliit.Store
 realm server
 
 import Core.Array
+import Core.Int
+import Core.Map
 import Core.Option
 import Core.Text
 import Spliit.Day
@@ -10,6 +12,7 @@ import Spliit.Group
 import Spliit.Money
 import Spliit.Split
 import Spliit.Stats
+import Std.Http
 import Std.Sql
 import Std.SqlAsync
 
@@ -30,6 +33,11 @@ struct GroupRow {
   currency_code: Option(Text),
   participants: Array(Spliit.Group.Participant),
   is_due: Bool,
+  delete_at: Option(Int),
+  can_restore: Bool,
+  -- How often the expenses have changed, and the balances, if somebody has added them up since.
+  version: Int,
+  balances: Option(Text),
 }
 
 fn group_row(
@@ -41,8 +49,10 @@ fn group_row(
   q: Std.SqlAsync.read(
     sql: \\SELECT g.id, g.name, g.information, g.currency, g."currencyCode" AS currency_code,
     \\  COALESCE((SELECT json_agg(json_build_object('id', p.id, 'name', p.name) ORDER BY p.ctid) FROM "Participant" p WHERE p."groupId" = g.id), '[]'::json) AS participants,
-    \\  EXISTS (SELECT 1 FROM "RecurringExpenseLink" l WHERE l."groupId" = g.id AND l."nextExpenseCreatedAt" IS NULL AND l."nextExpenseDate" <= now() AT TIME ZONE 'utc') AS is_due
-    \\FROM "Group" g WHERE g.id = ?
+    \\  EXISTS (SELECT 1 FROM "RecurringExpenseLink" l WHERE l."groupId" = g.id AND l."nextExpenseCreatedAt" IS NULL AND l."nextExpenseDate" <= now() AT TIME ZONE 'utc') AS is_due,
+    \\  floor(EXTRACT(EPOCH FROM g."deleteAt") * 1000)::bigint AS delete_at, COALESCE(g."deleteAt" > now() AT TIME ZONE 'utc', false) AS can_restore,
+    \\  COALESCE(b.version, 0) AS version, CASE WHEN b.balances_of = b.version THEN b.balances END AS balances
+    \\FROM "Group" g LEFT JOIN taut_kept b ON b."groupId" = g.id WHERE g.id = ?
     ,
     params: [Std.Sql.SqlParam.Text(id)],
   ),
@@ -107,6 +117,65 @@ pub fn change_group(
   ).await? > 0
 }
 
+-- Deletion -----------------------------------------------------------------------------------------------------------
+-- The group goes in 30 days. It changes nothing, and gives false, when the name is another or the group is going already.
+pub fn plan_deletion(
+  id: Text,
+  by: Text,
+  name: Text,
+) -> Bool
+  fails Std.Sql.SqlError
+  uses { Std.SqlAsync.AsyncDb, Async, Write }
+= Std.SqlAsync.execute(
+  q: Std.SqlAsync.write(
+    sql: \\WITH g AS (UPDATE "Group" SET "deleteAt" = now() AT TIME ZONE 'utc' + interval '30 days' WHERE id = ? AND name = ? AND "deleteAt" IS NULL RETURNING id)
+    \\INSERT INTO "Activity" (id, "groupId", "activityType", "participantId") SELECT gen_random_uuid()::text, g.id, 'SCHEDULE_GROUP_DELETION', NULLIF(?, '') FROM g
+    ,
+    params: [Std.Sql.SqlParam.Text(id), Std.Sql.SqlParam.Text(name), Std.Sql.SqlParam.Text(by)],
+  ),
+).await? > 0
+
+-- After its last day a group cannot come back, because it may be going at this moment.
+pub fn restore(
+  id: Text,
+  by: Text,
+) -> Bool
+  fails Std.Sql.SqlError
+  uses { Std.SqlAsync.AsyncDb, Async, Write }
+= Std.SqlAsync.execute(
+  q: Std.SqlAsync.write(
+    sql: \\WITH g AS (UPDATE "Group" SET "deleteAt" = NULL WHERE id = ? AND "deleteAt" > now() AT TIME ZONE 'utc' RETURNING id)
+    \\INSERT INTO "Activity" (id, "groupId", "activityType", "participantId") SELECT gen_random_uuid()::text, g.id, 'RESTORE_GROUP', NULLIF(?, '') FROM g
+    ,
+    params: [Std.Sql.SqlParam.Text(id), Std.Sql.SqlParam.Text(by)],
+  ),
+).await? > 0
+
+@derive(Schema)
+struct PurgeRow {
+  purged: Array(Text),
+  kept: Array(Text),
+}
+
+-- Removes the groups whose last day is over, and gives their ids. Those with files of the original stay, and are the second
+-- list: this app cannot reach the files, and without the group nobody would find them any more.
+pub fn purge() -> (Array(Text), Array(Text))
+  fails Std.Sql.SqlError
+  uses { Std.SqlAsync.AsyncDb, Async, Write }
+= {
+  let rows = Std.SqlAsync.all_writing(
+    q: Std.SqlAsync.write(
+      sql: \\WITH due AS (SELECT g.id, EXISTS (SELECT 1 FROM "ExpenseDocument" d JOIN "Expense" e ON e.id = d."expenseId" WHERE e."groupId" = g.id) AS has_files FROM "Group" g WHERE g."deleteAt" <= now() AT TIME ZONE 'utc'),
+      \\ gone AS (DELETE FROM "Group" g USING due WHERE g.id = due.id AND NOT due.has_files AND g."deleteAt" <= now() AT TIME ZONE 'utc' RETURNING g.id)
+      \\SELECT COALESCE((SELECT json_agg(id) FROM gone), '[]'::json) AS purged, COALESCE((SELECT json_agg(id) FROM due WHERE has_files), '[]'::json) AS kept
+      ,
+      params: [],
+    ),
+    row: PurgeRow.schema,
+  ).await?
+  (Array.flat_map(rows, fn(r) => r.purged), Array.flat_map(rows, fn(r) => r.kept))
+}
+
 @derive(Schema)
 struct CardRow {
   id: Text,
@@ -115,6 +184,7 @@ struct CardRow {
   created: Int,
   symbol: Text,
   currency_code: Option(Text),
+  balances: Option(Text),
 }
 
 @derive(Schema)
@@ -138,16 +208,19 @@ pub fn cards(
   let rows = Std.SqlAsync.all(
     q: Std.SqlAsync.read(
       sql: \\SELECT g.id, g.name, (SELECT COUNT(*)::int FROM "Participant" p WHERE p."groupId" = g.id) AS participants,
-      \\  floor(EXTRACT(EPOCH FROM g."createdAt") * 1000)::bigint AS created, g.currency AS symbol, g."currencyCode" AS currency_code
-      \\FROM "Group" g WHERE g.id IN (SELECT jsonb_array_elements_text(?::jsonb))
+      \\  floor(EXTRACT(EPOCH FROM g."createdAt") * 1000)::bigint AS created, g.currency AS symbol, g."currencyCode" AS currency_code,
+      \\  CASE WHEN b.balances_of = b.version THEN b.balances END AS balances
+      \\FROM "Group" g LEFT JOIN taut_kept b ON b."groupId" = g.id WHERE g.id IN (SELECT jsonb_array_elements_text(?::jsonb))
       ,
       params: [words(Array.map(seen, fn(s) => s.group))],
     ),
     row: CardRow.schema,
   ).await?
   let known = Array.filter(seen, fn(s) => !Text.is_empty(s.participant))
+  let kept = Array.filter_map(rows, fn(g) => Option.map(kept_balances(g.balances), f: fn(found) => (g.id, found)))
+  let unkept = Array.filter(known, fn(s) => !Array.any(kept, fn(k) => k.0 == s.group))
   let none: Array(OwnPaymentRow) = []
-  let payments = if Array.len(known) == 0 {
+  let payments = if Array.len(unkept) == 0 {
     none
   } else {
     Std.SqlAsync.all(
@@ -157,13 +230,45 @@ pub fn cards(
         \\FROM seen JOIN "Expense" e ON e."groupId" = seen."group" JOIN "ExpensePaidFor" f ON f."expenseId" = e.id
         \\GROUP BY seen."group", seen.person, e.id HAVING e."paidById" = seen.person OR bool_or(f."participantId" = seen.person)
         ,
-        params: [Std.Sql.SqlParam.JsonArray(Array.map(known, fn(s) => Std.Sql.SqlParam.JsonArray([Std.Sql.SqlParam.Text(s.group), Std.Sql.SqlParam.Text(s.participant)])))],
+        params: [Std.Sql.SqlParam.JsonArray(Array.map(unkept, fn(s) => Std.Sql.SqlParam.JsonArray([Std.Sql.SqlParam.Text(s.group), Std.Sql.SqlParam.Text(s.participant)])))],
       ),
       row: OwnPaymentRow.schema,
     ).await?
   }
-  Array.map(rows, fn(g) => Spliit.Group.Card { id: g.id, name: g.name, participants: g.participants, created: g.created, symbol: g.symbol, currency_code: Option.with_default(g.currency_code, default: ""), net: net_in(g.id, known: known, payments: payments) })
+  Array.map(
+    rows,
+    fn(g) => Spliit.Group.Card {
+      id: g.id,
+      name: g.name,
+      participants: g.participants,
+      created: g.created,
+      symbol: g.symbol,
+      currency_code: Option.with_default(g.currency_code, default: ""),
+      net: match Array.find(kept, fn(k) => k.0 == g.id) {
+        Some(own) => net_kept(g.id, known: known, kept: own.1),
+        None => net_in(g.id, known: known, payments: payments),
+      },
+    },
+  )
 }
+
+fn net_kept(
+  _ group: Text,
+  known: Array(Spliit.Group.Seen),
+  kept: Array(Spliit.Split.Balance),
+) -> Option(Int)
+= Option.map(
+  Array.find(known, fn(s) => s.group == group),
+  f: fn(s) => Array.fold(
+    kept,
+    init: 0,
+    step: fn(sum, b) => if b.participant == s.participant {
+      sum + b.paid - b.owed
+    } else {
+      sum
+    },
+  ),
+)
 
 fn net_in(
   _ group: Text,
@@ -185,7 +290,7 @@ fn net_in(
         } else {
           0
         }
-        sum + paid - Spliit.Split.share_of(participant: p.person, expense_id: p.id, amount: p.amount, mode: mode_of(p.mode), paid_for: p.paid_for)
+        sum + paid - Spliit.Split.share_of(participant: p.person, expense_id: p.id, amount: p.amount, mode: Spliit.Split.mode_of(p.mode), paid_for: p.paid_for)
       },
     ),
   )
@@ -284,36 +389,17 @@ pub fn everything(
       group_of(g: row),
       expenses(
         rest: Std.SqlAsync.read(
-          sql: \\WHERE e."groupId" = ? ORDER BY e."expenseDate", e."createdAt"
+          sql: \\WHERE e."groupId" = ?
           ,
           params: [Std.Sql.SqlParam.Text(id)],
         ),
+        is_newest_first: false,
       ).await?,
     ),
   ),
 }
 
 -- Expenses -----------------------------------------------------------------------------------------------------------
-fn mode_name(
-  _ mode: Spliit.Split.SplitMode,
-) -> Text
-= match mode {
-  Spliit.Split.SplitMode.Evenly => "EVENLY",
-  Spliit.Split.SplitMode.ByShares => "BY_SHARES",
-  Spliit.Split.SplitMode.ByPercentage => "BY_PERCENTAGE",
-  Spliit.Split.SplitMode.ByAmount => "BY_AMOUNT",
-}
-
-fn mode_of(
-  _ name: Text,
-) -> Spliit.Split.SplitMode
-= match name {
-  "BY_SHARES" => Spliit.Split.SplitMode.ByShares,
-  "BY_PERCENTAGE" => Spliit.Split.SplitMode.ByPercentage,
-  "BY_AMOUNT" => Spliit.Split.SplitMode.ByAmount,
-  _ => Spliit.Split.SplitMode.Evenly,
-}
-
 @derive(Schema)
 struct ExpenseRow {
   id: Text,
@@ -333,8 +419,10 @@ struct ExpenseRow {
   repeat: Option(Text),
 }
 
+-- `rest` picks the expenses. What belongs to one is only read for those.
 fn expenses(
   rest: Std.SqlAsync.AsyncSql(Std.Sql.SqlRead),
+  is_newest_first: Bool,
 ) -> Array(Spliit.Group.Expense)
   fails Std.Sql.SqlError
   uses { Std.SqlAsync.AsyncDb, Async }
@@ -345,11 +433,24 @@ fn expenses(
     \\  e."splitMode"::text AS mode, e."isReimbursement" AS is_reimbursement,
     \\  (SELECT COUNT(*)::int FROM "ExpenseDocument" d WHERE d."expenseId" = e.id) AS documents,
     \\  e."originalAmount" AS original_amount, e."originalCurrency" AS original_currency, trim_scale(e."conversionRate")::text AS rate, e.notes, e."recurrenceRule"::text AS repeat
-    \\FROM "Expense" e
+    \\FROM (SELECT * FROM "Expense" e
     ,
     params: [],
   )
-  let rows = Std.SqlAsync.all(q: Std.SqlAsync.concat(parts: [head, rest]), row: ExpenseRow.schema).await?
+  let order = if is_newest_first {
+    Std.SqlAsync.read(
+      sql: \\) e ORDER BY e."expenseDate" DESC, e."createdAt" DESC
+      ,
+      params: [],
+    )
+  } else {
+    Std.SqlAsync.read(
+      sql: \\) e ORDER BY e."expenseDate", e."createdAt"
+      ,
+      params: [],
+    )
+  }
+  let rows = Std.SqlAsync.all(q: Std.SqlAsync.concat(parts: [head, rest, order]), row: ExpenseRow.schema).await?
   Array.map(
     rows,
     fn(e) => Spliit.Group.Expense {
@@ -360,7 +461,7 @@ fn expenses(
       day: e.day,
       paid_by: e.paid_by,
       paid_for: e.paid_for,
-      mode: mode_of(e.mode),
+      mode: Spliit.Split.mode_of(e.mode),
       is_reimbursement: e.is_reimbursement,
       documents: e.documents,
       original: match (e.original_amount, e.original_currency) {
@@ -397,6 +498,7 @@ pub fn part(
         ),
       ],
     ),
+    is_newest_first: true,
   ).await?
   Spliit.Group.Part { expenses: Array.take(found, page_size), has_more: Array.len(found) > page_size }
 }
@@ -414,17 +516,9 @@ fn expense(
       ,
       params: [Std.Sql.SqlParam.Text(id), Std.Sql.SqlParam.Text(group_id)],
     ),
+    is_newest_first: true,
   ).await?,
 )
-
-@derive(Schema)
-struct PaymentRow {
-  id: Text,
-  amount: Int,
-  paid_by: Text,
-  mode: Text,
-  paid_for: Array(Spliit.Split.Share),
-}
 
 -- What each participant paid and owes, over all expenses of the group.
 pub fn balances(
@@ -433,40 +527,166 @@ pub fn balances(
   fails Std.Sql.SqlError
   uses { Std.SqlAsync.AsyncDb, Async }
 = {
-  let rows = Std.SqlAsync.all(
-    q: Std.SqlAsync.read(
-      sql: \\SELECT e.id, e.amount, e."paidById" AS paid_by, e."splitMode"::text AS mode,
-      \\  json_agg(json_build_object('participant', f."participantId", 'shares', f.shares)) AS paid_for
-      \\FROM "Expense" e JOIN "ExpensePaidFor" f ON f."expenseId" = e.id WHERE e."groupId" = ? GROUP BY e.id
+  let all = bare_expenses(
+    rest: Std.SqlAsync.read(
+      sql: \\WHERE e."groupId" = ?
       ,
       params: [Std.Sql.SqlParam.Text(group_id)],
     ),
-    row: PaymentRow.schema,
   ).await?
   let none: Array(Spliit.Split.Balance) = []
-  Array.fold(rows, init: none, step: fn(acc, r) => Spliit.Split.add_payment(acc, payment: Spliit.Split.Payment { id: r.id, amount: r.amount, paid_by: r.paid_by, mode: mode_of(r.mode), paid_for: r.paid_for }))
+  Array.fold(all, init: none, step: fn(acc, e) => Spliit.Split.add_payment(acc, payment: Spliit.Split.Payment { id: e.id, amount: e.amount, paid_by: e.paid_by, mode: e.mode, paid_for: e.paid_for }))
+}
+
+-- What was kept as text. Text of another version of the app may not fit: then it is made again.
+fn kept_balances(
+  _ text: Option(Text),
+) -> Option(Array(Spliit.Split.Balance))
+= match text {
+  None => None,
+  Some(raw) => match Std.Http.decode_json(schema: Array.schema(Spliit.Split.Balance.schema), raw: raw) {
+    Ok(found) => Some(found),
+    Fail(_why) => None,
+  },
+}
+
+-- A page, and how many changes its balances count when they are not kept yet.
+pub struct Found {
+  page: Spliit.Group.Page,
+  to_keep: Option(Int),
 }
 
 pub fn page(
   id: Text,
   expense_id: Text,
-) -> Option(Spliit.Group.Page)
+) -> Option(Found)
   fails Std.Sql.SqlError
   uses { Std.SqlAsync.AsyncDb, Async }
-= match group_row(id: id).await? {
-  None => None,
-  Some(row) => {
+= with_scope(
+  fn(s) => {
+    let asked_row = Scope.spawn(s, fn() => group_row(id: id).await?)
+    let asked_named = Scope.spawn(
+      s,
+      fn() => if Text.is_empty(expense_id) {
+        None
+      } else {
+        expense(group_id: id, id: expense_id).await?
+      },
+    )
     let first = part(group_id: id, filter: "", offset: 0).await?
-    let named = if Text.is_empty(expense_id) || Array.any(first.expenses, fn(e) => e.id == expense_id) {
-      None
-    } else {
-      expense(group_id: id, id: expense_id).await?
+    let named = asked_named.await
+    match asked_row.await {
+      None => None,
+      Some(row) => {
+        let old = kept_balances(row.balances)
+        let known = match old {
+          Some(kept) => kept,
+          None => balances(group_id: id).await?,
+        }
+        Some(
+          Found {
+            page: Spliit.Group.Page {
+              group: group_of(g: row),
+              expenses: first.expenses,
+              has_more: first.has_more,
+              balances: known,
+              named: if Array.any(first.expenses, fn(e) => e.id == expense_id) {
+                None
+              } else {
+                named
+              },
+              is_due: row.is_due,
+              deletion: Option.map(row.delete_at, f: fn(at) => Spliit.Group.Deletion { at: at, can_restore: row.can_restore }),
+            },
+            to_keep: if old == None {
+              Some(row.version)
+            } else {
+              None
+            },
+          },
+        )
+      },
     }
-    Some(Spliit.Group.Page { group: group_of(g: row), expenses: first.expenses, has_more: first.has_more, balances: balances(group_id: id).await?, named: named, is_due: row.is_due })
   },
+).await
+
+-- Keeps the balances for the next page. They were read after `version`, so they are right as long as nothing changed since.
+pub fn keep_balances(
+  group_id: Text,
+  version: Int,
+  kept: Array(Spliit.Split.Balance),
+) -> Unit
+  fails Std.Sql.SqlError
+  uses { Std.SqlAsync.AsyncDb, Async, Write }
+= {
+  let _ = Std.SqlAsync.execute(
+    q: Std.SqlAsync.write(
+      sql: \\INSERT INTO taut_kept AS b ("groupId", version, balances_of, balances) SELECT g.id, v.n, v.n, ? FROM "Group" g, (SELECT ?::bigint AS n) v WHERE g.id = ?
+      \\ON CONFLICT ("groupId") DO UPDATE SET balances_of = excluded.balances_of, balances = excluded.balances WHERE b.version = excluded.version
+      ,
+      params: [Std.Sql.SqlParam.Text(Std.Http.encode_json(schema: Array.schema(Spliit.Split.Balance.schema), value: kept)), Std.Sql.SqlParam.Int(version), Std.Sql.SqlParam.Text(group_id)],
+    ),
+  ).await?
 }
 
 -- Statistics ---------------------------------------------------------------------------------------------------------
+@derive(Schema)
+struct BareRow {
+  id: Text,
+  title: Text,
+  category: Int,
+  amount: Int,
+  day: Spliit.Day.Day,
+  paid_by: Text,
+  mode: Text,
+  is_reimbursement: Bool,
+  paid_for: Option(Text),
+}
+
+fn shares_in(
+  _ text: Text,
+) -> Array(Spliit.Split.Share)
+= Array.filter_map(
+  Text.split(text, sep: "\u{1e}"),
+  fn(one) => {
+    let parts = Text.split(one, sep: "\u{1f}")
+    match Int.parse(Option.with_default(Array.last(parts), default: "")) {
+      Some(shares) => Option.map(Array.first(parts), f: fn(who) => Spliit.Split.Share { participant: who, shares: shares }),
+      None => None,
+    }
+  },
+)
+
+-- Only what the balances and the statistics need, newest first. Most expenses of a group are split between the same people in
+-- the same way, so the shares come as text and each text is read once.
+fn bare_expenses(
+  rest: Std.SqlAsync.AsyncSql(Std.Sql.SqlRead),
+) -> Array(Spliit.Group.Expense)
+  fails Std.Sql.SqlError
+  uses { Std.SqlAsync.AsyncDb, Async }
+= {
+  let head = Std.SqlAsync.read(
+    sql: \\SELECT e.id, e.title, e."categoryId" AS category, e.amount, e."expenseDate" - DATE '1970-01-01' AS day, e."paidById" AS paid_by, e."splitMode"::text AS mode, e."isReimbursement" AS is_reimbursement,
+    \\  (SELECT string_agg(f."participantId" || chr(31) || f.shares, chr(30)) FROM "ExpensePaidFor" f WHERE f."expenseId" = e.id) AS paid_for
+    \\FROM "Expense" e
+    ,
+    params: [],
+  )
+  let order = Std.SqlAsync.read(
+    sql: \\ORDER BY e."expenseDate" DESC, e."createdAt" DESC
+    ,
+    params: [],
+  )
+  let rows = Std.SqlAsync.all(q: Std.SqlAsync.concat(parts: [head, rest, order]), row: BareRow.schema).await?
+  let split = Map.from_entries(Array.map(Array.group_by(rows, text_of), fn(g) => (g.0, shares_in(g.0))))
+  Array.map(rows, fn(e) => Spliit.Group.Expense { id: e.id, title: e.title, category: e.category, amount: e.amount, day: e.day, paid_by: e.paid_by, paid_for: Option.with_default(Map.get(split, key: text_of(e)), default: []), mode: Spliit.Split.mode_of(e.mode), is_reimbursement: e.is_reimbursement, documents: 0, original: None, notes: "", repeat: Spliit.Group.Repeat.Once })
+}
+
+fn text_of(
+  _ row: BareRow,
+) -> Text
+= Option.with_default(row.paid_for, default: "")
+
 -- What the group spent in `range`, newest first.
 pub fn spending(
   group_id: Text,
@@ -477,10 +697,9 @@ pub fn spending(
 = {
   let from = Option.with_default(Option.map(range.from, f: fn(d) => Spliit.Day.Day.to_int(d)), default: -700_000)
   let to = Option.with_default(Option.map(range.to, f: fn(d) => Spliit.Day.Day.to_int(d)), default: 2_900_000)
-  expenses(
+  bare_expenses(
     rest: Std.SqlAsync.read(
       sql: \\WHERE e."groupId" = ? AND NOT e."isReimbursement" AND e."expenseDate" BETWEEN DATE '1970-01-01' + ?::int AND DATE '1970-01-01' + ?::int
-      \\ORDER BY e."expenseDate" DESC, e."createdAt" DESC
       ,
       params: [Std.Sql.SqlParam.Text(group_id), Std.Sql.SqlParam.Int(from), Std.Sql.SqlParam.Int(to)],
     ),
@@ -513,6 +732,60 @@ pub fn repeating(
     row: RepeatingRow.schema,
   ).await?
   Array.map(rows, fn(r) => Spliit.Stats.Repeating { repeat: Spliit.Group.repeat_of(r.repeat), count: r.count, total: r.total })
+}
+
+@derive(Schema)
+struct KeptRow {
+  version: Int,
+  figures: Option(Text),
+}
+
+-- The statistics of all expenses, and how many changes they count when they are not kept yet.
+pub fn figures(
+  group_id: Text,
+) -> (Spliit.Stats.Figures, Option(Int))
+  fails Std.Sql.SqlError
+  uses { Std.SqlAsync.AsyncDb, Async }
+= with_scope(
+  fn(s) => {
+    let asked = Scope.spawn(s, fn() => repeating(group_id: group_id).await?)
+    let row = Std.SqlAsync.maybe_one(q: Std.SqlAsync.read(sql: "SELECT version, CASE WHEN figures_of = version THEN figures END AS figures FROM taut_kept WHERE \"groupId\" = ?", params: [Std.Sql.SqlParam.Text(group_id)]), row: KeptRow.schema).await?
+    let repeats = asked.await
+    let version = Option.with_default(Option.map(row, f: fn(r) => r.version), default: 0)
+    let text = match row {
+      Some(r) => r.figures,
+      None => None,
+    }
+    let old = match text {
+      Some(raw) => match Std.Http.decode_json(schema: Spliit.Stats.Figures.schema, raw: raw) {
+        Ok(found) => Some(found),
+        Fail(_why) => None,
+      },
+      None => None,
+    }
+    match old {
+      Some(found) => (Spliit.Stats.Figures { ..found, repeating: repeats }, None),
+      None => (Spliit.Stats.figures(spending(group_id: group_id, range: Spliit.Stats.always).await?, range: Spliit.Stats.always, repeating: repeats), Some(version)),
+    }
+  },
+).await
+
+pub fn keep_figures(
+  group_id: Text,
+  version: Int,
+  kept: Spliit.Stats.Figures,
+) -> Unit
+  fails Std.Sql.SqlError
+  uses { Std.SqlAsync.AsyncDb, Async, Write }
+= {
+  let _ = Std.SqlAsync.execute(
+    q: Std.SqlAsync.write(
+      sql: \\INSERT INTO taut_kept AS b ("groupId", version, figures_of, figures) SELECT g.id, v.n, v.n, ? FROM "Group" g, (SELECT ?::bigint AS n) v WHERE g.id = ?
+      \\ON CONFLICT ("groupId") DO UPDATE SET figures_of = excluded.figures_of, figures = excluded.figures WHERE b.version = excluded.version
+      ,
+      params: [Std.Sql.SqlParam.Text(Std.Http.encode_json(schema: Spliit.Stats.Figures.schema, value: kept)), Std.Sql.SqlParam.Int(version), Std.Sql.SqlParam.Text(group_id)],
+    ),
+  ).await?
 }
 
 -- Repeated expenses ------------------------------------------------------------------------------------------------
@@ -629,7 +902,7 @@ fn given(
     Std.Sql.SqlParam.Int(input.category),
     Std.Sql.SqlParam.Int(Spliit.Money.Minor.to_int(input.amount)),
     Std.Sql.SqlParam.Int(Spliit.Day.Day.to_int(input.day)),
-    Std.Sql.SqlParam.Text(mode_name(input.mode)),
+    Std.Sql.SqlParam.Text(Spliit.Split.mode_name(input.mode)),
     Std.Sql.SqlParam.Bool(input.is_reimbursement),
     Std.Sql.SqlParam.Text(input.notes),
     Std.Sql.SqlParam.Text(Spliit.Group.repeat_name(input.repeat)),
